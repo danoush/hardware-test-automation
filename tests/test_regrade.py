@@ -46,11 +46,8 @@ def test_regrades_thru_files_with_exact_output(capsys):
 
 
 def test_faulty_inputs_raise():
-    relative_data_dir = Path("data") / "2026-11-19"
     with pytest.raises(SystemExit) as exc_info:
-        main(["thru", str(relative_data_dir), "nothing_*.csv"])
-    assert str(exc_info.value) == (
-        f"No files match 'nothing_*.csv' in {relative_data_dir}"
-    )
+        main(["thru", str(data_dir), "nothing_*.csv"])
+    assert str(exc_info.value) == (f"No files match 'nothing_*.csv' in {data_dir}")
     with pytest.raises(ValueError, match="pad_7db is not found in part database"):
         main(["pad_7db", str(data_dir), "pad_*.csv"])

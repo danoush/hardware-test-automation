@@ -37,3 +37,12 @@ nominal_db = 0
 tolerance_db = 0.15
 band_hz = [50e3, 676e6]
 # 11/19/26: healthy thrus at most 0.09 dB, slot 0 at 0.29 dB
+
+[filters.vlf120]
+passband_hz = [50e3, 120e6]
+max_passband_loss_db = 1.0
+stopband_hz = [300e6, 900e6]
+min_stopband_rejection_db = 20.0
+# Mini-Circuits VLF-120+ datasheet: passband DC-120 MHz with less than 1 dB loss,
+# stopband 300-1850 MHz with at least 20 dB rejection. The station sweeps
+# 50 kHz-900 MHz, so the passband is graded from 50 kHz and the stopband to 900 MHz.

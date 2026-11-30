@@ -26,6 +26,26 @@ class AttenuatorLimits:
     band_hz: tuple[float, float]
 
 
+@dataclass(frozen=True)
+class FilterLimits:
+    """Pass/fail limits for one low-pass filter.
+
+    Attributes:
+        passband_hz: (low, high) in Hz where the loss may be at most
+            max_passband_loss_db.
+        max_passband_loss_db: The most loss allowed in the passband. Positive.
+        stopband_hz: (low, high) in Hz where the loss must be at least
+            min_stopband_rejection_db. Starts at or above the passband's top.
+        min_stopband_rejection_db: The least loss allowed in the stopband.
+            Positive.
+    """
+
+    passband_hz: tuple[float, float]
+    max_passband_loss_db: float
+    stopband_hz: tuple[float, float]
+    min_stopband_rejection_db: float
+
+
 def load_limits(path: Path = LIMITS_PATH) -> dict:
     """Load and return TOML configuration from `path`.
 
@@ -100,4 +120,84 @@ def attenuator_limits(config: dict, part: str) -> AttenuatorLimits:
         nominal_db=nominal_db,
         tolerance_db=tolerance_db,
         band_hz=(low_hz, high_hz),
+    )
+
+
+def filter_limits(config, part) -> FilterLimits:
+    """Similar to attenuator_limits but for filters (e.g. vlf120)"""
+    filters = config.get("filters")
+    if not isinstance(filters, dict) or not filters:
+        raise ValueError(f"{part} is not found: config has no filters.")
+    if part not in filters:
+        available = "\n".join(filters)
+        raise ValueError(
+            f"{part} is not found in part database. Please select from:\n{available}"
+        )
+
+    filter_data = filters[part]
+    if not isinstance(filter_data, dict):
+        raise ValueError(f"{part} must be a table.")
+
+    for key in (
+        "passband_hz",
+        "max_passband_loss_db",
+        "stopband_hz",
+        "min_stopband_rejection_db",
+    ):
+        if key not in filter_data:
+            raise ValueError(f"{part} is missing {key}.")
+
+    passband_hz = filter_data["passband_hz"]
+    max_passband_loss_db = filter_data["max_passband_loss_db"]
+    stopband_hz = filter_data["stopband_hz"]
+    min_stopband_rejection_db = filter_data["min_stopband_rejection_db"]
+
+    if len(passband_hz) != 2:
+        raise ValueError("passband_hz must contain exactly two numbers.")
+    if len(stopband_hz) != 2:
+        raise ValueError("stopband_hz must contain exactly two numbers.")
+
+    values = (
+        passband_hz[0],
+        passband_hz[1],
+        max_passband_loss_db,
+        stopband_hz[0],
+        stopband_hz[1],
+        min_stopband_rejection_db,
+    )
+
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        for value in values
+    ):
+        raise ValueError(f"{part} limits must be numbers.")
+
+    (
+        passband_low_hz,
+        passband_high_hz,
+        max_passband_loss_db,
+        stopband_low_hz,
+        stopband_high_hz,
+        min_stopband_rejection_db,
+    ) = (float(value) for value in values)
+
+    if not max_passband_loss_db > 0:
+        raise ValueError(f"{part} max_passband_loss_db must be positive.")
+    if not min_stopband_rejection_db > 0:
+        raise ValueError(f"{part} min_stopband_rejection_db must be positive.")
+    if passband_low_hz >= passband_high_hz or stopband_low_hz >= stopband_high_hz:
+        raise ValueError(
+            "For both passband and stopband, low edge must be less than high edge."
+        )
+    if passband_high_hz > stopband_low_hz:
+        raise ValueError("Passband and stopband must not overlap (edge contact is ok).")
+
+    passband_hz = (passband_low_hz, passband_high_hz)
+    stopband_hz = (stopband_low_hz, stopband_high_hz)
+
+    return FilterLimits(
+        passband_hz=passband_hz,
+        max_passband_loss_db=max_passband_loss_db,
+        stopband_hz=stopband_hz,
+        min_stopband_rejection_db=min_stopband_rejection_db,
     )

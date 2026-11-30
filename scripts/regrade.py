@@ -34,13 +34,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         grade_outcome = "PASS" if grade.passed else "FAIL"
         pass_count += grade.passed
-        fail_count += not grade.passed
         print(
             f"{file.name}  {grade_outcome}  "
             f"worst error {grade.worst_error_db:+.3f} dB "
             f"at {grade.worst_frequency_hz / 1e6:.3f} MHz"
         )
 
+    fail_count = len(file_list) - pass_count
     print(f"{pass_count} PASS, {fail_count} FAIL")
 
 
