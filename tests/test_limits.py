@@ -1,7 +1,7 @@
 """Tests for analytics/limits.py.
 
 Most tests parse a small TOML snippet written right here, so each test shows
-the file contents it depends on. The last test reads your real
+the file contents it depends on. The last test reads the repository's
 config/limits.toml, so a typo in that file fails CI instead of a grade.
 Run with:  pytest tests/test_limits.py -x
 """
@@ -121,7 +121,7 @@ def test_missing_key_raises_and_names_it(key):
     config = two_pads()
     del config["attenuators"]["pad_3db"][key]
     # match= is a regular expression searched for in the message, so this
-    # pins *your* ValueError, not one that happens to come from deeper down.
+    # Ensures the expected ValueError is raised, not one from deeper down.
     with pytest.raises(ValueError, match=key):
         attenuator_limits(config, "pad_3db")
 

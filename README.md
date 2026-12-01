@@ -52,7 +52,7 @@ python scripts/bench_nanovna.py thru_check 2 thru         # needs a NanoVNA-H on
 python scripts/bench_nanovna.py pad_3db_run1 2 pad_3db
 ```
 
-The bench script's arguments are a label for the file name, the calibration slot to recall (0–4) and, optionally, a part from `config/limits.toml` to grade. `regrade.py` takes a part, a folder and a file pattern (quote it in PowerShell). Each session starts with a graded thru check.
+The bench script's arguments are a label for the file name, the calibration slot to recall (0–4) and, optionally, a part from `config/limits.toml` to grade. `regrade.py` takes a part, a folder and a file pattern (quote it: on Mac and Linux the shell expands * before Python sees it). Each session starts with a graded thru check.
 
 ## Next
 

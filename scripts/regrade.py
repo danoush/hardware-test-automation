@@ -11,9 +11,9 @@ from core.sweep_file import load_sweep
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Regrade NanoVNA bench sweep.")
-    parser.add_argument("part", help="Part found in database")
-    parser.add_argument("folder", help="Input to Path function")
-    parser.add_argument("pattern", help="Input to glob function")
+    parser.add_argument("part", help="part name from config/limits.toml, e.g. thru")
+    parser.add_argument("folder", help="folder of saved sweeps, e.g. data/2026-11-19")
+    parser.add_argument("pattern", help='file pattern, e.g. "thru_*.csv"')
 
     args = parser.parse_args(argv)
     part = args.part

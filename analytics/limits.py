@@ -151,12 +151,14 @@ def filter_limits(config, part) -> FilterLimits:
     max_passband_loss_db = filter_data["max_passband_loss_db"]
     stopband_hz = filter_data["stopband_hz"]
     min_stopband_rejection_db = filter_data["min_stopband_rejection_db"]
-
-    if len(passband_hz) != 2:
-        raise ValueError("passband_hz must contain exactly two numbers.")
-    if len(stopband_hz) != 2:
-        raise ValueError("stopband_hz must contain exactly two numbers.")
-
+    # if not isinstance(passband_hz, list) or not isinstance(stopband_hz, list):
+    #    raise TypeError(f"{part} passband_hz and stopband_hz must be of type: list")
+    for band_name, band in (
+        ("passband_hz", passband_hz),
+        ("stopband_hz", stopband_hz),
+    ):
+        if not isinstance(band, list) or len(band) != 2:
+            raise ValueError(f"{part} {band_name} must contain exactly two numbers.")
     values = (
         passband_hz[0],
         passband_hz[1],
@@ -185,12 +187,18 @@ def filter_limits(config, part) -> FilterLimits:
         raise ValueError(f"{part} max_passband_loss_db must be positive.")
     if not min_stopband_rejection_db > 0:
         raise ValueError(f"{part} min_stopband_rejection_db must be positive.")
-    if passband_low_hz >= passband_high_hz or stopband_low_hz >= stopband_high_hz:
-        raise ValueError(
-            "For both passband and stopband, low edge must be less than high edge."
-        )
+    for band_name, low_hz, high_hz in (
+        ("passband_hz", passband_low_hz, passband_high_hz),
+        ("stopband_hz", stopband_low_hz, stopband_high_hz),
+    ):
+        if low_hz >= high_hz:
+            raise ValueError(
+                f"{part} {band_name} low edge must be less than high edge."
+            )
     if passband_high_hz > stopband_low_hz:
-        raise ValueError("Passband and stopband must not overlap (edge contact is ok).")
+        raise ValueError(
+            f"{part} passband_hz must not overlap stopband_hz (edge contact is ok)."
+        )
 
     passband_hz = (passband_low_hz, passband_high_hz)
     stopband_hz = (stopband_low_hz, stopband_high_hz)

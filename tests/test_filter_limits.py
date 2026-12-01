@@ -129,22 +129,35 @@ def test_loss_limits_must_be_positive(key, value):
 
 
 @pytest.mark.parametrize("band_key", ["passband_hz", "stopband_hz"])
-@pytest.mark.parametrize(
-    ("band", "message"),
-    [
-        ([300e6], "must contain exactly two numbers"),
-        ([1e6, 2e6, 3e6], "must contain exactly two numbers"),
-        ("50e3-120e6", "must contain exactly two numbers"),
-        ([50e3, "120e6"], "limits must be numbers"),
-        ([50e3, True], "limits must be numbers"),
-        ([120e6, 50e3], "low edge must be less than high edge"),
-        ([50e3, 50e3], "low edge must be less than high edge"),
-    ],
-)
-def test_bad_band_raises(band_key, band, message):
+@pytest.mark.parametrize("band", [[300e6], [1e6, 2e6, 3e6], "50e3-120e6", 120e6])
+def test_band_must_be_a_list_of_two(band_key, band):
     config = two_filters()
     config["filters"]["vlf120"][band_key] = band
-    with pytest.raises(ValueError, match=message):
+    # The message names the part and the band: whoever reads it is about to
+    # edit that line of limits.toml.
+    with pytest.raises(
+        ValueError, match=f"vlf120 {band_key} must contain exactly two numbers"
+    ):
+        filter_limits(config, "vlf120")
+
+
+@pytest.mark.parametrize("band_key", ["passband_hz", "stopband_hz"])
+@pytest.mark.parametrize("band", [[50e3, "120e6"], [50e3, True]])
+def test_band_edges_must_be_numbers(band_key, band):
+    config = two_filters()
+    config["filters"]["vlf120"][band_key] = band
+    with pytest.raises(ValueError, match="vlf120 limits must be numbers"):
+        filter_limits(config, "vlf120")
+
+
+@pytest.mark.parametrize("band_key", ["passband_hz", "stopband_hz"])
+@pytest.mark.parametrize("band", [[120e6, 50e3], [50e3, 50e3]])
+def test_band_low_edge_must_be_below_high_edge(band_key, band):
+    config = two_filters()
+    config["filters"]["vlf120"][band_key] = band
+    with pytest.raises(
+        ValueError, match=f"vlf120 {band_key} low edge must be less than high edge"
+    ):
         filter_limits(config, "vlf120")
 
 
@@ -159,7 +172,9 @@ def test_passband_must_not_overlap_stopband(passband, stopband):
     config = two_filters()
     config["filters"]["vlf120"]["passband_hz"] = passband
     config["filters"]["vlf120"]["stopband_hz"] = stopband
-    with pytest.raises(ValueError, match="must not overlap"):
+    with pytest.raises(
+        ValueError, match="vlf120 passband_hz must not overlap stopband_hz"
+    ):
         filter_limits(config, "vlf120")
 
 

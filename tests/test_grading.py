@@ -1,7 +1,7 @@
 """Tests for analytics/grading.py.
 
 Most tests build a synthetic sweep with a known attenuation at every point.
-The last two use your real pad measurements (the 5 sample points).
+The last two use measured pad data (five sample points).
 Run with:  pytest tests/test_grading.py -x
 """
 
@@ -11,7 +11,7 @@ import pytest
 from analytics.grading import grade_attenuation
 from core.vna import SweepResult
 
-FREQS = np.linspace(50e3, 900e6, 101)  # the same 101 points as your sweeps
+FREQS = np.linspace(50e3, 900e6, 101)  # the same 101 points used in sweeps
 
 
 def make_sweep(attenuation_db, freqs=FREQS):
@@ -91,7 +91,7 @@ def test_out_of_range_band_raises():
         grade_attenuation(flat(3.0), 3.0, 0.1, (1e9, 2e9))  # above the whole sweep
 
 
-# ---------- your real measurements ----------
+# ---------- measured sample data ----------
 
 SAMPLE_FREQS = np.array([50e3, 225.037e6, 450.025e6, 675.013e6, 900e6])
 
@@ -101,7 +101,7 @@ def measured(s21_db):
     return make_sweep(-np.asarray(s21_db), freqs=SAMPLE_FREQS)
 
 
-def test_your_3db_pad_fails_its_spec():
+def test_3db_pad_fails_its_spec():
     # Nov 10, NanoVNA barrel, run 1
     pad = measured([-2.74, -2.78, -2.81, -2.80, -2.51])
     grade = grade_attenuation(pad, 3.0, 0.1, (50e3, 675.013e6))
@@ -110,7 +110,7 @@ def test_your_3db_pad_fails_its_spec():
     assert grade.worst_frequency_hz == 50e3
 
 
-def test_your_10db_pad_passes_up_to_450_mhz():
+def test_10db_pad_passes_up_to_450_mhz():
     # Nov 8, first calibration
     pad = measured([-9.91, -9.99, -9.95, -9.86, -9.39])
     grade = grade_attenuation(pad, 10.0, 0.1, (50e3, 450.025e6))

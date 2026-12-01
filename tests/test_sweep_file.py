@@ -2,7 +2,7 @@
 
 Every test writes into `tmp_path`, a pytest built-in fixture: name it as an
 argument and pytest hands the test a fresh, empty folder (a pathlib.Path)
-that nothing else uses. Your repo never gets test files in it.
+that nothing else uses. Test files are kept out of the repository.
 Run with:  pytest tests/test_sweep_file.py -x
 """
 
