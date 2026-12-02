@@ -112,9 +112,6 @@ def grade_lowpass(result: SweepResult, limits: FilterLimits) -> FilterGrade:
     min_stopband_rejection_db.
     passed means both bands pass. Points between the bands are ignored.
     Each band gets grade_attenuation's two checks: "extends past the sweep" and "contains no sampled frequencies".
-
-    Hint: you need grade_attenuation's band check twice, so make it a small helper function that both bands use.
-    grade_attenuation can use it too if you like; its tests protect it.
     """
 
     sweep_low_hz = result.frequency_hz[0]
@@ -152,17 +149,18 @@ def grade_lowpass(result: SweepResult, limits: FilterLimits) -> FilterGrade:
         )
 
     passband_measured_db = -20 * np.log10(np.abs(result.s21[passband_mask]))
-    worst_passband_loss_idx = np.argmax(np.abs(passband_measured_db))
+    worst_passband_loss_idx = np.argmax(passband_measured_db)
     worst_passband_loss_db = passband_measured_db[worst_passband_loss_idx]
     worst_passband_frequency_hz = passband_freqs_hz[worst_passband_loss_idx]
 
     stopband_measured_db = -20 * np.log10(np.abs(result.s21[stopband_mask]))
-    worst_stopband_rejection_idx = np.argmin(np.abs(stopband_measured_db))
+    worst_stopband_rejection_idx = np.argmin(stopband_measured_db)
     worst_stopband_rejection_db = stopband_measured_db[worst_stopband_rejection_idx]
     worst_stopband_frequency_hz = stopband_freqs_hz[worst_stopband_rejection_idx]
 
-    passed = bool(worst_passband_loss_db <= max_passband_loss_db) & (
-        worst_stopband_rejection_db >= min_stopband_rejection_db
+    passed = bool(
+        (worst_passband_loss_db <= max_passband_loss_db)
+        & (worst_stopband_rejection_db >= min_stopband_rejection_db)
     )
 
     return FilterGrade(
