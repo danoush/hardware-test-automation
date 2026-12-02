@@ -187,11 +187,11 @@ def filter_limits(config, part) -> FilterLimits:
         raise ValueError(f"{part} max_passband_loss_db must be positive.")
     if not min_stopband_rejection_db > 0:
         raise ValueError(f"{part} min_stopband_rejection_db must be positive.")
-    for band_name, low_hz, high_hz in (
+    for band_name, band_low_hz, band_high_hz in (
         ("passband_hz", passband_low_hz, passband_high_hz),
         ("stopband_hz", stopband_low_hz, stopband_high_hz),
     ):
-        if low_hz >= high_hz:
+        if band_low_hz >= band_high_hz:
             raise ValueError(
                 f"{part} {band_name} low edge must be less than high edge."
             )

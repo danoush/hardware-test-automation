@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from analytics.limits import FilterLimits
 from core.vna import SweepResult
 
 
@@ -26,6 +27,25 @@ class Grade:
     passed: bool
     worst_error_db: float
     worst_frequency_hz: float
+
+
+@dataclass(frozen=True)
+class FilterGrade:
+    """The outcome of grading one low-pass filter sweep.
+
+    Attributes:
+        passed: True if the passband and the stopband both meet their limits.
+        worst_passband_loss_db: The highest loss in the passband.
+        worst_passband_frequency_hz: Where that loss occurs.
+        worst_stopband_rejection_db: The lowest loss in the stopband.
+        worst_stopband_frequency_hz: Where that loss occurs.
+    """
+
+    passed: bool
+    worst_passband_loss_db: float
+    worst_passband_frequency_hz: float
+    worst_stopband_rejection_db: float
+    worst_stopband_frequency_hz: float
 
 
 def grade_attenuation(
@@ -58,19 +78,19 @@ def grade_attenuation(
     """
     if len(band_hz) != 2:
         raise ValueError("band_hz must contain exactly two frequency boundaries.")
-    band_min = band_hz[0]
-    band_max = band_hz[1]
-    sweep_min = result.frequency_hz[0]
-    sweep_max = result.frequency_hz[-1]
-    if band_min < sweep_min or band_max > sweep_max:
+    band_low_hz = band_hz[0]
+    band_high_hz = band_hz[1]
+    sweep_low_hz = result.frequency_hz[0]
+    sweep_high_hz = result.frequency_hz[-1]
+    if band_low_hz < sweep_low_hz or band_high_hz > sweep_high_hz:
         raise ValueError(
-            f"Band {band_min:g} to {band_max:g} Hz extends past the sweep ({sweep_min:g} to {sweep_max:g} Hz)."
+            f"Band {band_low_hz:g} to {band_high_hz:g} Hz extends past the sweep ({sweep_low_hz:g} to {sweep_high_hz:g} Hz)."
         )
-    mask = (result.frequency_hz >= band_min) & (result.frequency_hz <= band_max)
+    mask = (result.frequency_hz >= band_low_hz) & (result.frequency_hz <= band_high_hz)
     freqs_hz = result.frequency_hz[mask]
     if freqs_hz.size == 0:
         raise ValueError(
-            f"Band {band_min:g} to {band_max:g} Hz contains no sampled frequencies."
+            f"Band {band_low_hz:g} to {band_high_hz:g} Hz contains no sampled frequencies."
         )
     measured_db = -20 * np.log10(np.abs(result.s21[mask]))
     error = measured_db - nominal_db
@@ -82,4 +102,73 @@ def grade_attenuation(
         passed=passed,
         worst_error_db=worst_error_db,
         worst_frequency_hz=worst_frequency_hz,
+    )
+
+
+def grade_lowpass(result: SweepResult, limits: FilterLimits) -> FilterGrade:
+    """Loss is -20 * log10(|S21|), the same as in grade_attenuation.
+    Passband, edges included: the worst point is the highest loss, and it must be at most max_passband_loss_db.
+    Stopband, edges included: the worst point is the lowest loss, and it must be at least
+    min_stopband_rejection_db.
+    passed means both bands pass. Points between the bands are ignored.
+    Each band gets grade_attenuation's two checks: "extends past the sweep" and "contains no sampled frequencies".
+
+    Hint: you need grade_attenuation's band check twice, so make it a small helper function that both bands use.
+    grade_attenuation can use it too if you like; its tests protect it.
+    """
+
+    sweep_low_hz = result.frequency_hz[0]
+    sweep_high_hz = result.frequency_hz[-1]
+    passband_low_hz = limits.passband_hz[0]
+    passband_high_hz = limits.passband_hz[1]
+    stopband_low_hz = limits.stopband_hz[0]
+    stopband_high_hz = limits.stopband_hz[1]
+    max_passband_loss_db = limits.max_passband_loss_db
+    min_stopband_rejection_db = limits.min_stopband_rejection_db
+
+    for band_name, band_low_hz, band_high_hz in (
+        ("passband_hz", passband_low_hz, passband_high_hz),
+        ("stopband_hz", stopband_low_hz, stopband_high_hz),
+    ):
+        if band_low_hz < sweep_low_hz or band_high_hz > sweep_high_hz:
+            raise ValueError(
+                f"{band_name} {band_low_hz:g} to {band_high_hz:g} Hz extends past the sweep ({sweep_low_hz:g} to {sweep_high_hz:g} Hz)."
+            )
+    passband_mask = (result.frequency_hz >= passband_low_hz) & (
+        result.frequency_hz <= passband_high_hz
+    )
+    passband_freqs_hz = result.frequency_hz[passband_mask]
+    if passband_freqs_hz.size == 0:
+        raise ValueError(
+            f"passband_hz {passband_low_hz:g} to {passband_high_hz:g} Hz contains no sampled frequencies."
+        )
+    stopband_mask = (result.frequency_hz >= stopband_low_hz) & (
+        result.frequency_hz <= stopband_high_hz
+    )
+    stopband_freqs_hz = result.frequency_hz[stopband_mask]
+    if stopband_freqs_hz.size == 0:
+        raise ValueError(
+            f"stopband_hz {stopband_low_hz:g} to {stopband_high_hz:g} Hz contains no sampled frequencies."
+        )
+
+    passband_measured_db = -20 * np.log10(np.abs(result.s21[passband_mask]))
+    worst_passband_loss_idx = np.argmax(np.abs(passband_measured_db))
+    worst_passband_loss_db = passband_measured_db[worst_passband_loss_idx]
+    worst_passband_frequency_hz = passband_freqs_hz[worst_passband_loss_idx]
+
+    stopband_measured_db = -20 * np.log10(np.abs(result.s21[stopband_mask]))
+    worst_stopband_rejection_idx = np.argmin(np.abs(stopband_measured_db))
+    worst_stopband_rejection_db = stopband_measured_db[worst_stopband_rejection_idx]
+    worst_stopband_frequency_hz = stopband_freqs_hz[worst_stopband_rejection_idx]
+
+    passed = bool(worst_passband_loss_db <= max_passband_loss_db) & (
+        worst_stopband_rejection_db >= min_stopband_rejection_db
+    )
+
+    return FilterGrade(
+        passed=passed,
+        worst_passband_loss_db=worst_passband_loss_db,
+        worst_passband_frequency_hz=worst_passband_frequency_hz,
+        worst_stopband_rejection_db=worst_stopband_rejection_db,
+        worst_stopband_frequency_hz=worst_stopband_frequency_hz,
     )
