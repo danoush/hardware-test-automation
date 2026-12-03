@@ -17,7 +17,7 @@ from analytics.limits import FilterLimits, filter_limits, load_limits
 from core.sweep_file import load_sweep
 from core.vna import SweepResult
 
-FREQS = np.linspace(50e3, 900e6, 101)  # the same 101 points as your sweeps
+FREQS = np.linspace(50e3, 900e6, 101)  # the same 101 points used in sweeps
 
 
 def make_sweep(attenuation_db, freqs=FREQS):
@@ -97,7 +97,7 @@ def test_out_of_range_band_raises():
         grade_attenuation(flat(3.0), 3.0, 0.1, (1e9, 2e9))  # above the whole sweep
 
 
-# ---------- your real measurements ----------
+# ---------- measured sample data ----------
 
 SAMPLE_FREQS = np.array([50e3, 225.037e6, 450.025e6, 675.013e6, 900e6])
 
@@ -107,7 +107,7 @@ def measured(s21_db):
     return make_sweep(-np.asarray(s21_db), freqs=SAMPLE_FREQS)
 
 
-def test_your_3db_pad_fails_its_spec():
+def test_3db_pad_fails_its_spec():
     # Nov 10, NanoVNA barrel, run 1
     pad = measured([-2.74, -2.78, -2.81, -2.80, -2.51])
     grade = grade_attenuation(pad, 3.0, 0.1, (50e3, 675.013e6))
@@ -116,7 +116,7 @@ def test_your_3db_pad_fails_its_spec():
     assert grade.worst_frequency_hz == 50e3
 
 
-def test_your_10db_pad_passes_up_to_450_mhz():
+def test_10db_pad_passes_up_to_450_mhz():
     # Nov 8, first calibration
     pad = measured([-9.91, -9.99, -9.95, -9.86, -9.39])
     grade = grade_attenuation(pad, 10.0, 0.1, (50e3, 450.025e6))
@@ -209,7 +209,7 @@ def test_lowpass_ignores_points_between_the_bands():
 
 # replace() copies a frozen dataclass with the fields you name changed.
 @pytest.mark.parametrize(
-    ("limits", "passed"),
+    ("limits", "expected_pass"),
     [
         (VLF120_LIMITS, True),
         (replace(VLF120_LIMITS, max_passband_loss_db=0.7), False),  # 0.8 too much
@@ -219,8 +219,8 @@ def test_lowpass_ignores_points_between_the_bands():
         ),  # 25 too little
     ],
 )
-def test_lowpass_uses_the_limits_it_is_given(limits, passed):
-    assert grade_lowpass(lowpass(GOOD_FILTER), limits).passed == passed
+def test_lowpass_uses_the_limits_it_is_given(limits, expected_pass):
+    assert grade_lowpass(lowpass(GOOD_FILTER), limits).passed == expected_pass
 
 
 def test_lowpass_uses_the_bands_it_is_given():
@@ -266,3 +266,39 @@ def test_lowpass_passes_the_real_vlf120_sweeps(
     assert grade.worst_passband_frequency_hz / 1e6 == pytest.approx(passband_mhz)
     assert grade.worst_stopband_rejection_db == pytest.approx(stopband_db, abs=0.001)
     assert grade.worst_stopband_frequency_hz / 1e6 == pytest.approx(stopband_mhz)
+
+
+# ---------- one-sided limits: the worst point keeps its sign ----------
+
+
+def test_lowpass_passband_gain_does_not_hide_the_highest_loss():
+    # Near 0 dB this station reads within about 0.1 dB either way, so a
+    # low-loss part can read slightly negative loss (gain). -0.15 is farther
+    # from zero than 0.12, but 0.12 dB is the most loss, so it's the worst
+    # point, and it's over this 0.1 dB limit.
+    sweep = lowpass([-0.15, 0.12, 0.05, 3.0, 25.0, 40.0, 30.0])
+    limits = replace(VLF120_LIMITS, max_passband_loss_db=0.1)
+    grade = grade_lowpass(sweep, limits)
+    assert not grade.passed
+    assert grade.worst_passband_loss_db == pytest.approx(0.12)
+    assert grade.worst_passband_frequency_hz == 60e6
+
+
+def test_lowpass_on_a_thru_reports_the_lowest_signed_stopband_loss():
+    # The wrong part in the fixture: a thru graded as a VLF-120+. Every point
+    # reads near 0 dB. The stopband's worst point is the least loss, -0.08 dB
+    # at 600 MHz, not the reading closest to zero.
+    sweep = lowpass([0.02, 0.05, 0.08, 0.06, 0.05, -0.08, 0.1])
+    grade = grade_lowpass(sweep, VLF120_LIMITS)
+    assert not grade.passed
+    assert grade.worst_stopband_rejection_db == pytest.approx(-0.08)
+    assert grade.worst_stopband_frequency_hz == 600e6
+
+
+@pytest.mark.parametrize(
+    "loss_db", [GOOD_FILTER, [0.2, 1.2, 0.8, 3.0, 25.0, 40.0, 30.0]]
+)
+def test_lowpass_passed_is_a_plain_bool(loss_db):
+    # A NumPy bool isn't a bool: isinstance() and `is True` both say no.
+    grade = grade_lowpass(lowpass(loss_db), VLF120_LIMITS)
+    assert isinstance(grade.passed, bool)

@@ -123,8 +123,31 @@ def attenuator_limits(config: dict, part: str) -> AttenuatorLimits:
     )
 
 
-def filter_limits(config, part) -> FilterLimits:
-    """Similar to attenuator_limits but for filters (e.g. vlf120)"""
+def filter_limits(config: dict, part: str) -> FilterLimits:
+    """Return one low-pass filter's limits from a parsed limits file.
+
+    `config` is what tomllib returns for config/limits.toml. Each filter is
+    a table under [filters], named by the part:
+
+        [filters.vlf120]
+        passband_hz = [50e3, 120e6]
+        max_passband_loss_db = 1.0
+        stopband_hz = [300e6, 900e6]
+        min_stopband_rejection_db = 20.0
+
+    Args:
+        config: The parsed limits file.
+        part: The table name, e.g. "vlf120".
+
+    Returns:
+        The filter's limits, every number a float and both bands tuples.
+
+    Raises:
+        ValueError: if the part isn't in the file, a key is missing, a band
+            isn't a list of two numbers with low < high, a loss limit isn't
+            positive, or the passband overlaps the stopband. The message
+            names the part, and the band when there is one.
+    """
     filters = config.get("filters")
     if not isinstance(filters, dict) or not filters:
         raise ValueError(f"{part} is not found: config has no filters.")
@@ -151,8 +174,6 @@ def filter_limits(config, part) -> FilterLimits:
     max_passband_loss_db = filter_data["max_passband_loss_db"]
     stopband_hz = filter_data["stopband_hz"]
     min_stopband_rejection_db = filter_data["min_stopband_rejection_db"]
-    # if not isinstance(passband_hz, list) or not isinstance(stopband_hz, list):
-    #    raise TypeError(f"{part} passband_hz and stopband_hz must be of type: list")
     for band_name, band in (
         ("passband_hz", passband_hz),
         ("stopband_hz", stopband_hz),

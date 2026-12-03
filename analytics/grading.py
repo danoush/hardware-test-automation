@@ -106,12 +106,24 @@ def grade_attenuation(
 
 
 def grade_lowpass(result: SweepResult, limits: FilterLimits) -> FilterGrade:
-    """Loss is -20 * log10(|S21|), the same as in grade_attenuation.
-    Passband, edges included: the worst point is the highest loss, and it must be at most max_passband_loss_db.
-    Stopband, edges included: the worst point is the lowest loss, and it must be at least
-    min_stopband_rejection_db.
-    passed means both bands pass. Points between the bands are ignored.
-    Each band gets grade_attenuation's two checks: "extends past the sweep" and "contains no sampled frequencies".
+    """Grade a low-pass filter's S21 against one-sided limits in two bands.
+
+    Loss is -20 * log10(|S21|), the same as in grade_attenuation. Both band
+    edges are included, and points between the bands are ignored.
+
+    Args:
+        result: The measured sweep.
+        limits: The filter's limits, from filter_limits().
+
+    Returns:
+        A FilterGrade. The passband's worst point is its highest loss, which
+        must be at most limits.max_passband_loss_db. The stopband's worst
+        point is its lowest loss, which must be at least
+        limits.min_stopband_rejection_db. It passes only if both do.
+
+    Raises:
+        ValueError: if either band extends beyond the sweep or contains no
+            sweep points. Never pass a part you didn't measure.
     """
 
     sweep_low_hz = result.frequency_hz[0]

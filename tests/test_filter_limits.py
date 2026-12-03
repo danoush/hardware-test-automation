@@ -1,6 +1,6 @@
 """Tests for filter_limits() in analytics/limits.py.
 
-Same style as test_limits.py: most tests parse a TOML snippet written right
+Same style as test_attenuator_limits.py: most tests parse a TOML snippet written right
 here, and the last test reads config/limits.toml.
 Run with:  pytest tests/test_filter_limits.py -x
 """
@@ -184,7 +184,7 @@ def test_passband_may_end_where_stopband_starts():
     assert filter_limits(config, "vlf120").stopband_hz == (120e6, 900e6)
 
 
-def test_your_limits_file_has_the_vlf120():
+def test_limits_file_has_the_vlf120():
     limits = filter_limits(load_limits(), "vlf120")
     assert limits.passband_hz == (50e3, 120e6)
     assert limits.max_passband_loss_db == 1.0

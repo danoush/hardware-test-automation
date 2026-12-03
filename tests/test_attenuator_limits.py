@@ -3,7 +3,7 @@
 Most tests parse a small TOML snippet written right here, so each test shows
 the file contents it depends on. The last test reads the repository's
 config/limits.toml, so a typo in that file fails CI instead of a grade.
-Run with:  pytest tests/test_limits.py -x
+Run with:  pytest tests/test_attenuator_limits.py -x
 """
 
 import tomllib
@@ -151,7 +151,7 @@ def test_bad_band_raises(band):
         attenuator_limits(config, "pad_3db")
 
 
-def test_your_limits_file_is_valid():
+def test_limits_file_is_valid():
     # Every attenuator in config/limits.toml must produce valid limits.
     config = load_limits()
     parts = config["attenuators"]
