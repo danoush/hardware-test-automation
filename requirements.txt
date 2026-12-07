@@ -2,3 +2,5 @@ numpy
 pandas
 pyserial
 pytest
+pyvisa
+pyvisa-py
