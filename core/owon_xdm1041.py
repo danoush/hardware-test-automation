@@ -16,9 +16,14 @@ except where marked:
   resistance it answers "1E+9": the meter's overload value, not 1 GOhm.
 - With the dual display on, "MEAS?" answers two values separated by a comma
   (per the manual; unverified).
-- Standard subsystem queries such as "MEAS:VOLT:DC?" time out on the sibling
-  XDM1241, and write commands there answer "OK" or "nOK". This driver sends
-  only the three queries above.
+- On our unit (Dec 7): "SYST:ERR?" gets no reply within 3 s, and "MEAS:RES?"
+  on the DC-volts function answered the volts reading instead of switching
+  to resistance. So read_resistance_ohm checks "FUNC?" rather than trusting
+  a function-specific query. (Reportedly, on the sibling XDM1241 such
+  queries time out and write commands answer "OK" or "nOK".) This driver
+  sends only the three queries above.
+- Right after a function change, readings can be unsettled: on resistance
+  with the leads open, one reading was 1.289579E-02 before 1E+9.
 """
 
 import pyvisa
@@ -52,10 +57,14 @@ class OwonXDM1041(Multimeter):
     ):
         """
         Args:
-            resource_name: PyVISA's name for the port, e.g. "ASRL4::INSTR".
+            resource_name: PyVISA's name for the port the meter is plugged
+                into, e.g. "ASRL4::INSTR". connect() checks that the
+                instrument answering there is an XDM1041.
             timeout_ms: Longest wait, in milliseconds, for one reply.
             open_resource: The function that opens the port. Normal code
                 leaves the default; tests pass in a fake.
+
+
         """
         self.resource_name = resource_name
         self.timeout_ms = timeout_ms
