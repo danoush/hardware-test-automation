@@ -2,9 +2,9 @@
 
 [![tests](https://github.com/danoush/hardware-test-automation/actions/workflows/tests.yml/badge.svg)](https://github.com/danoush/hardware-test-automation/actions/workflows/tests.yml)
 
-Python test automation built around a real instrument: a NanoVNA-H vector network analyzer driven over USB serial. A bench script recalls a calibration slot, refuses to measure unless the analyzer reports a complete calibration, sweeps, saves the raw data and, given a part name, grades it PASS or FAIL against limits kept in a config file. A pytest suite runs on every push without hardware, using a fake serial port that replays output captured from the analyzer.
+Python test automation built around real instruments: a NanoVNA-H vector network analyzer driven over USB serial, and an OWON XDM1041 bench multimeter driven over SCPI with PyVISA. A bench script recalls a calibration slot, refuses to measure unless the analyzer reports a complete calibration, sweeps, saves the raw data and, given a part name, grades it PASS or FAIL against limits kept in a config file. A pytest suite runs on every push without hardware, using fakes that replay output captured from the instruments.
 
-I'm building this toward test and validation work in RF, optical transceivers and silicon photonics. Everything outside `prototypes/` runs against the real NanoVNA-H.
+I'm building this toward test and validation work in RF, optical transceivers and silicon photonics. Everything outside `prototypes/` runs against real instruments.
 
 ## What's in it
 
@@ -12,13 +12,14 @@ I'm building this toward test and validation work in RF, optical transceivers an
 |---|---|
 | `core/vna.py` | The `VNA` interface every driver implements, and `SweepResult`: frequencies plus complex S11 and S21. A `SweepResult` can't be built with fewer than two points or with frequencies that aren't strictly ascending. |
 | `core/nanovna.py` | The NanoVNA-H driver. It talks to the firmware's serial shell and runs `scan` for fresh data. Timeouts, malformed lines and a lost command echo raise exceptions instead of being skipped. `missing_cal_flags()` reads the analyzer's calibration status. |
+| `core/multimeter.py`, `core/owon_xdm1041.py` | The `Multimeter` interface and the OWON XDM1041 driver, over PyVISA on the meter's USB serial port. `connect()` checks `*IDN?`, so a different instrument on that port is refused. `read_resistance_ohm()` checks that the meter is on its resistance function before reading, because a bare reading carries no unit. It refuses the overload value (1E+9) instead of returning it as a measurement, and turns timeouts into exceptions. |
 | `core/sweep_file.py` | Saves a sweep and its metadata to CSV at full precision, never overwriting an existing file, and reads it back. |
-| `analytics/grading.py` | `grade_attenuation()`: pass/fail of measured attenuation against nominal ± tolerance across a band. It reports the worst error and its frequency, and refuses a band the sweep doesn't fully cover. |
-| `analytics/limits.py`, `config/limits.toml` | Pass/fail limits for each part (the six pads and a thru), kept in a TOML file. `load_limits()` reads the file; `attenuator_limits()` checks one part's entry (missing keys, non-positive tolerance, bad bands) and lists the valid part names when it's given an unknown one. |
+| `analytics/grading.py` | `grade_attenuation()`: pass/fail of measured attenuation against nominal ± tolerance across a band. It reports the worst error and its frequency, and refuses a band the sweep doesn't fully cover. `grade_lowpass()` grades a low-pass filter: the most loss across its passband and the least rejection across its stopband, each with the frequency where it occurs. The scripts don't call it yet. |
+| `analytics/limits.py`, `config/limits.toml` | Pass/fail limits for each part (the six pads, a thru and the VLF-120+ filter), kept in a TOML file. `load_limits()` reads the file; `attenuator_limits()` and `filter_limits()` check one part's entry (missing keys, bad values, bad bands) and list the valid part names when given an unknown one. |
 | `scripts/bench_nanovna.py` | Bench run: `python scripts/bench_nanovna.py <label> <slot> [part]`. It looks up the part's limits before touching the analyzer, recalls the calibration slot, stops unless the analyzer reports a complete calibration with correction on, sweeps 50 kHz–900 MHz (101 points) and saves the sweep under `data/<date>/`. Given a part, it prints PASS or FAIL with the worst error and its frequency. It sends `resume` in a `finally` block, so the analyzer's own live sweep restarts even after an error. |
 | `scripts/regrade.py` | Re-grades saved sweeps without hardware: `python scripts/regrade.py <part> <folder> <pattern>` prints PASS or FAIL with the worst error for each matching file, then a count. Useful when limits change. |
 | `data/` | Raw sweeps from bench sessions, with a notes file per session describing the setup. |
-| `tests/` | pytest suite: driver tests against real captured output, plus sweep-validation, grading, limits, calibration-flag, file round-trip and re-grading tests. |
+| `tests/` | pytest suite: analyzer and multimeter driver tests against real captured output, plus sweep-validation, grading, limits, calibration-flag, file round-trip and re-grading tests. |
 | `prototypes/` | Earlier simulated-data practice code: a wafer-test pipeline into SQLite, Gage R&R and laser L-I analysis. See its README. |
 
 ## Design rules
@@ -28,6 +29,7 @@ I'm building this toward test and validation work in RF, optical transceivers an
 - Limits live in `config/limits.toml`, not in code.
 - Check inputs before touching hardware: a slot number outside 0–4 or an unknown part name stops the run before the serial port opens.
 - Measurement files are evidence: they're saved at full precision and never overwritten.
+- Check the instrument's state, not just its answer: the bench script checks the analyzer's calibration flags, and the multimeter driver checks the meter's identity and function before it reads.
 
 ## Bench results (Nov 19, 2026)
 
@@ -40,6 +42,24 @@ Setup: NanoVNA-H (firmware 1.2.50) with two SMA cables, SOLT and isolation calib
 - **At 50 kHz, where mismatch matters least,** the pads still read 0.09–0.28 dB light in both setups, the 3 and 6 dB pads most. That points at the pads themselves; a DC resistance check would confirm it.
 - **Conclusion:** this station's errors (about 0.1–0.4 dB) are as large as the pads' ±0.1 dB tolerance, so it can't verify that spec. Its test uncertainty ratio is about 1:1, against the usual 4:1 target.
 - **VLF-120+ low-pass filter: passes its spec.** At most 0.75 dB loss up to 120 MHz (spec: 1 dB maximum) and at least 33.4 dB rejection from 300 to 900 MHz (spec: 20 dB minimum). The 3 dB point is 201 MHz (datasheet: 195 MHz nominal). Rejection near 500 MHz is 33.7 dB against 46.5 dB typical on the datasheet. The deepest stopband readings (54–71 dB) vary between runs because they reach the analyzer's noise floor.
+
+## Multimeter findings (Dec 5–9, 2026)
+
+OWON XDM1041, firmware V4.5.0, on its USB serial port at 115200 baud. These replies were captured from the meter, and the driver's tests replay them.
+
+- **`FUNC?` names don't match the manual.** The meter answers in double quotes: "VOLT", "VOLT AC", "CURR", "CURR AC", "RES", "CAP", "FREQ", "TEMP". The programming manual says "VOLT DC" and "CURR DC".
+- **The standard resistance query can't be trusted.** With the meter on DC volts, `MEAS:RES?` neither switched to resistance nor raised an error: it returned the volts reading, four times out of four. A script relying on it would record microvolts as ohms. That's why `read_resistance_ohm()` checks `FUNC?` first.
+- **No error queue:** `SYST:ERR?` gets no reply. An open input on resistance reads 1E+9, the overload value.
+- **Readings need settling:** right after switching to resistance with the leads open, one reading came back as 0.0129 Ω before the meter showed overload. It's a plausible-looking wrong number, so the planned DC check will take several readings and require them to agree.
+
+## Spectrum analyzer session (Dec 9–10, 2026; by hand)
+
+A tinySA Ultra+ (ZS406), read by hand from its markers; there's no script for it yet. The numbers are in [`data/2026-12-09/NOTES.md`](data/2026-12-09/NOTES.md).
+
+- **The NanoVNA-H's harmonic mode, seen directly.** Set to 600 MHz, the NanoVNA puts out a 200 MHz square wave and measures on its 3rd harmonic: the strongest line is at 200 MHz, with the 3rd, 5th and 7th harmonics 11, 17 and 24 dB below it, and the spectrum is the same with the NanoVNA set to 200 MHz. Measuring on a harmonic 11 dB weaker is part of why the Nov 19 noise floor is about 20 dB worse above 300 MHz.
+- **Checking the analyzer itself:** 10 dB of the tinySA's input attenuation left every harmonic in place, so none came from overload inside the tinySA. Moving the NanoVNA from 600 to 603 MHz moved the peaks above 900 MHz roughly in proportion to harmonic number, so they weren't images from the tinySA's above-900 MHz mode.
+- **One filter, two instruments:** the tinySA's readings of the VLF-120+ differ from the Nov 19 VNA sweep by 1.4 dB at 200 MHz and 2.7 dB at 600 MHz, the frequencies where the filter reflects most, measured with nothing in front of it to absorb the reflections. A re-test with a 10 dB pad in front of the filter is next.
+- **Tracking down interference:** with an antenna on the tinySA, GPS L1 and L5 don't show at all, since they arrive below the noise floor, but spikes appeared every 100 MHz from 1.2 to 1.5 GHz, the odd multiples strongest: a square wave's signature. The NanoVNA was set to 100 MHz, and moving it to 110 MHz moved the spikes to 1.21, 1.32, 1.43 and 1.54 GHz. They were the NanoVNA's own harmonics, radiated across the bench.
 
 ## Running it
 
@@ -54,8 +74,19 @@ python scripts/bench_nanovna.py pad_3db_run1 2 pad_3db
 
 The bench script's arguments are a label for the file name, the calibration slot to recall (0–4) and, optionally, a part from `config/limits.toml` to grade. `regrade.py` takes a part, a folder and a file pattern (quote it: on Mac and Linux the shell expands * before Python sees it). Each session starts with a graded thru check.
 
+Reading the multimeter takes its port's VISA name. Windows can give the meter a different COM number after a USB replug; `python -m serial.tools.list_ports` lists the current ones.
+
+```python
+from core.owon_xdm1041 import OwonXDM1041
+
+with OwonXDM1041("ASRL4::INSTR") as dmm:  # COM4; set the meter to resistance first
+    print(dmm.identify())
+    print(dmm.read_resistance_ohm())
+```
+
 ## Next
 
-- A second instrument: a PyVISA/SCPI driver for a bench multimeter (an OWON XDM1041), and a DC resistance check of the pads as an independent measurement.
-- Grade the VLF-120+ in code against its datasheet limits.
-- A plot of the Nov 19 results in this README.
+- A DC resistance check of the pads with the multimeter, as an independent measurement of their attenuation.
+- Filter grading in the bench and regrade scripts, so the VLF-120+ is graded like the pads.
+- Traceability: the calibration slot, a fingerprint of the limits file and the git commit saved with each sweep.
+- A tinySA driver, and a plot of the Nov 19 results in this README.
