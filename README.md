@@ -52,14 +52,14 @@ OWON XDM1041, firmware V4.5.0, on its USB serial port at 115200 baud. These repl
 - **No error queue:** `SYST:ERR?` gets no reply. An open input on resistance reads 1E+9, the overload value.
 - **Readings need settling:** right after switching to resistance with the leads open, one reading came back as 0.0129 Ω before the meter showed overload. It's a plausible-looking wrong number, so the planned DC check will take several readings and require them to agree.
 
-## Spectrum analyzer session (Dec 9–10, 2026; by hand)
+## Spectrum analyzer sessions (Dec 9–12, 2026; by hand)
 
-A tinySA Ultra+ (ZS406), read by hand from its markers; there's no script for it yet. The numbers are in [`data/2026-12-09/NOTES.md`](data/2026-12-09/NOTES.md).
+A tinySA Ultra+ (ZS406), read by hand from its markers; there's no script for it yet. The numbers are in [`data/2026-12-09/NOTES.md`](data/2026-12-09/NOTES.md) and [`data/2026-12-12/NOTES.md`](data/2026-12-12/NOTES.md).
 
 - **The NanoVNA-H's harmonic mode, seen directly.** Set to 600 MHz, the NanoVNA puts out a 200 MHz square wave and measures on its 3rd harmonic: the strongest line is at 200 MHz, with the 3rd, 5th and 7th harmonics 11, 17 and 24 dB below it, and the spectrum is the same with the NanoVNA set to 200 MHz. Measuring on a harmonic 11 dB weaker is part of why the Nov 19 noise floor is about 20 dB worse above 300 MHz.
 - **Checking the analyzer itself:** 10 dB of the tinySA's input attenuation left every harmonic in place, so none came from overload inside the tinySA. Moving the NanoVNA from 600 to 603 MHz moved the peaks above 900 MHz roughly in proportion to harmonic number, so they weren't images from the tinySA's above-900 MHz mode.
 - **One filter, two instruments:** the tinySA's readings of the VLF-120+ differ from the Nov 19 VNA sweep by 1.4 dB at 200 MHz and 2.7 dB at 600 MHz, the frequencies where the filter reflects most, measured with nothing in front of it to absorb the reflections. A re-test with a 10 dB pad in front of the filter is next.
-- **Tracking down interference:** with an antenna on the tinySA, GPS L1 and L5 don't show at all, since they arrive below the noise floor, but spikes appeared every 100 MHz from 1.2 to 1.5 GHz, the odd multiples strongest: a square wave's signature. The NanoVNA was set to 100 MHz, and moving it to 110 MHz moved the spikes to 1.21, 1.32, 1.43 and 1.54 GHz. They were the NanoVNA's own harmonics, radiated across the bench.
+- **Tracking down interference:** with an antenna on the tinySA, GPS L1 and L5 don't show at all, since they arrive below the noise floor, but spikes appeared every 100 MHz from 1.2 to 1.5 GHz, the odd multiples strongest: a square wave's signature. The NanoVNA was set to 100 MHz, and moving it to 110 MHz moved the spikes to 1.21, 1.32, 1.43 and 1.54 GHz. They were the NanoVNA's own harmonics, radiated across the bench. A Dec 12 follow-up found where they come out: a low-pass filter or a 50 Ω load on the open end of the NanoVNA's cable changed the strongest line by 1.5 dB at most, and with the antenna held a few centimeters away, the loudest spots were the NanoVNA's case and the middle of the cable, not its open end.
 
 ## Running it
 

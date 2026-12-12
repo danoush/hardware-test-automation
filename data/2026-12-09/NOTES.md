@@ -94,6 +94,10 @@ strongest. Confirmed: they are the NanoVNA's own harmonics, radiated across
 the bench. They were about 33 dB stronger than on Dec 9; what changed in the
 setup between the two days wasn't recorded.
 
+Dec 12 follow-up ([`../2026-12-12/NOTES.md`](../2026-12-12/NOTES.md)): the
+open end of the NanoVNA's cable isn't the source, and the Dec 10 level fits
+the antenna having been right next to the NanoVNA or its cable.
+
 ## Open questions
 
 - Why the even harmonics wander by about 1.5 dB either way while the odd ones

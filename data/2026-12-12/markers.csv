@@ -1,0 +1,16 @@
+photo,time,section,spot,dbm_1210_1_mhz,dbm_1320_2_mhz,dbm_1430_1_mhz,dbm_1540_0_mhz
+01_end_open_first.jpg,00:39,1,cable 1 end: barrel open,-74.0,-88.7,-74.4,-96.4
+02_end_load.jpg,00:43,1,cable 1 end: 50 ohm LOAD,-84.0,-94.6,-75.9,-94.7
+03_end_vlf120.jpg,00:46,1,cable 1 end: VLF-120+ (far end open),-81.2,-91.8,-74.8,-98.2
+04_end_open_again.jpg,00:47,1,cable 1 end: barrel open,-82.7,-88.8,-74.8,-95.4
+05_vna_west_ports.jpg,03:19,2,NanoVNA west (ports),-59.4,-63.1,-59.8,-63.3
+06_vna_east.jpg,03:20,2,NanoVNA east,-60.9,-80.3,-67.8,-81.6
+07_vna_north_usb.jpg,03:22,2,NanoVNA north (USB),-67.4,-92.3,-68.8,-87.6
+08_vna_south.jpg,03:23,2,NanoVNA south,-54.4,-76.3,-63.8,-79.3
+09_vna_top_screen.jpg,03:25,2,NanoVNA top (screen),-58.2,-65.6,-53.8,-76.1
+10_cable1_middle_above.jpg,03:40,2,"cable 1, middle, above",-53.4,-65.3,-67.8,-69.4
+11_between_cables_flat.jpg,03:40,2,"between cables 1 and 2, flat",-52.9,-71.1,-61.8,-69.9
+12_cable1_barrel_side_flat.jpg,03:41,2,"cable 1, beside the barrel, flat",-63.4,-73.8,-70.8,-79.4
+13_cable1_middle_above_closer.jpg,03:42,2,"cable 1, middle, above, closer",-49.9,-61.8,-59.3,-64.8
+14_cable1_middle_flat.jpg,03:43,2,"cable 1, middle, flat",-64.4,-74.3,-69.3,-71.8
+15_cable1_barrel_face_on.jpg,03:57,2,"cable 1, antenna tip pointing at the barrel",-71.4,-79.3,-75.3,-88.9
