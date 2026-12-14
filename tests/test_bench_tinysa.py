@@ -1,0 +1,163 @@
+"""Tests for scripts/bench_tinysa.py, with a fake analyzer instead of hardware.
+
+The fake's harmonic levels follow the Dec 9 bench session (NanoVNA at CW 200
+or 600 MHz, through a 10 dB pad): -11.9, -47.5, -22.9 dBm for harmonics 1-3.
+"""
+
+import csv
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from core.scan_file import load_scan
+from core.spectrum_analyzer import SpectrumAnalyzer, SpectrumScan
+from scripts.bench_tinysa import main
+
+FLOOR_DBM = -95.0
+
+
+class FakeAnalyzer(SpectrumAnalyzer):
+    """Returns a flat floor plus one line at the center of each scan window.
+
+    Args:
+        line_dbm: {harmonic: level} at the starting attenuation.
+        fundamental_hz: Used to work out which harmonic a window is centered on.
+        moves_db: {harmonic: dB} added to that line once the attenuation is
+            raised, to imitate a line made inside the analyzer.
+        fail_on_scan: Raise RuntimeError on this scan (1 = the first).
+    """
+
+    def __init__(self, line_dbm, fundamental_hz, moves_db=None, fail_on_scan=None):
+        self.line_dbm = line_dbm
+        self.fundamental_hz = fundamental_hz
+        self.moves_db = moves_db or {}
+        self.fail_on_scan = fail_on_scan
+        self.attenuations = []  # every set_attenuation() value, in order
+        self.scan_count = 0
+        self.connected = False
+
+    def connect(self):
+        self.connected = True
+
+    def close(self):
+        self.connected = False
+
+    def identify(self):
+        return "FAKE ANALYZER, simulated"
+
+    def set_attenuation(self, db):
+        self.attenuations.append(db)
+
+    def set_rbw(self, khz):
+        pass
+
+    def scan(self, start_hz, stop_hz, points):
+        self.scan_count += 1
+        if self.scan_count == self.fail_on_scan:
+            raise RuntimeError("simulated failure mid-run")
+        frequency_hz = np.linspace(start_hz, stop_hz, points)
+        harmonic = round((start_hz + stop_hz) / 2 / self.fundamental_hz)
+        level = np.full(points, FLOOR_DBM)
+        line = self.line_dbm[harmonic]
+        if len(self.attenuations) > 1:  # after the attenuation was raised
+            line += self.moves_db.get(harmonic, 0.0)
+        level[points // 2] = line
+        return SpectrumScan(frequency_hz=frequency_hz, level_dbm=level)
+
+
+def run(argv, fake, tmp_path):
+    main(argv, open_analyzer=lambda port: fake, data_root=tmp_path)
+    (run_folder,) = list(tmp_path.glob("*/*"))  # data/<date>/<label>_<time>
+    return run_folder
+
+
+def test_saves_every_scan_and_reports_dbc(tmp_path, capsys):
+    fake = FakeAnalyzer({1: -11.9, 2: -47.5, 3: -22.9}, fundamental_hz=200e6)
+    run_folder = run(
+        ["vna_cw600", "COM_TEST", "200", "--lna", "off", "--harmonics", "3"],
+        fake,
+        tmp_path,
+    )
+
+    assert sorted(p.name for p in run_folder.glob("h*.csv")) == [
+        "h1_att10db.csv",
+        "h2_att10db.csv",
+        "h3_att10db.csv",
+    ]
+    scan, metadata = load_scan(run_folder / "h3_att10db.csv")
+    assert metadata["harmonic"] == "3"
+    assert metadata["start_hz"] == "599000000"
+    assert metadata["stop_hz"] == "601000000"
+    assert metadata["lna"].startswith("off")
+    assert scan.level_dbm.max() == -22.9
+
+    out = capsys.readouterr().out
+    assert "-11.00" in out  # 3rd harmonic: -22.9 - (-11.9) dBc
+    assert "-35.60" in out  # 2nd harmonic: -47.5 - (-11.9) dBc
+    rows = list(csv.DictReader((run_folder / "summary.csv").open(encoding="utf-8")))
+    assert [float(row["dbc"]) for row in rows] == pytest.approx([0.0, -35.6, -11.0])
+    assert not fake.connected
+
+
+def test_atten_check_flags_a_line_that_moves(tmp_path, capsys):
+    fake = FakeAnalyzer(
+        {1: -11.9, 2: -47.5, 3: -22.9},
+        fundamental_hz=200e6,
+        moves_db={2: -10.0},  # the 2nd harmonic drops 10 dB: made in the analyzer
+    )
+    run_folder = run(
+        [
+            "vna_cw600",
+            "COM_TEST",
+            "200",
+            "--lna",
+            "off",
+            "--harmonics",
+            "3",
+            "--atten-check",
+        ],
+        fake,
+        tmp_path,
+    )
+    assert fake.attenuations == [10, 20]
+    assert len(list(run_folder.glob("h*_att20db.csv"))) == 3
+    rows = list(csv.DictReader((run_folder / "summary.csv").open(encoding="utf-8")))
+    assert [row["verdict"] for row in rows] == ["reference", "analyzer-made", "real"]
+    assert "analyzer-made" in capsys.readouterr().out
+
+
+def test_scans_taken_before_a_failure_are_already_saved(tmp_path):
+    fake = FakeAnalyzer(
+        {1: -11.9, 2: -47.5, 3: -22.9}, fundamental_hz=200e6, fail_on_scan=3
+    )
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        main(
+            ["vna_cw600", "COM_TEST", "200", "--lna", "off", "--harmonics", "3"],
+            open_analyzer=lambda port: fake,
+            data_root=tmp_path,
+        )
+    saved = sorted(p.name for p in tmp_path.glob("*/*/*.csv"))
+    assert saved == ["h1_att10db.csv", "h2_att10db.csv"]
+    assert not fake.connected  # the with-block closed the connection
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--atten-db", "25", "--atten-check"],  # 35 dB is beyond the tinySA's 31
+        ["--harmonics", "0"],
+        ["--span-mhz", "500"],  # the fundamental's window would start below 0 Hz
+    ],
+)
+def test_bad_arguments_stop_before_the_analyzer_opens(tmp_path, extra_args):
+    def must_not_open(port):
+        raise AssertionError("the analyzer was opened")
+
+    with pytest.raises(SystemExit):
+        main(
+            ["vna_cw600", "COM_TEST", "200", "--lna", "off", *extra_args],
+            open_analyzer=must_not_open,
+            data_root=tmp_path,
+        )
+    assert not list(Path(tmp_path).iterdir())

@@ -1,0 +1,240 @@
+"""Measure a signal's harmonics with the tinySA, saving every raw scan.
+
+Usage:
+    python scripts/bench_tinysa.py <label> <port> <fundamental_mhz> --lna off
+        [--atten-check] [--harmonics 7] [--atten-db 10] [--rbw-khz 30]
+        [--span-mhz 2] [--points 201]
+
+For each harmonic n = 1 .. --harmonics, scan a narrow window (--span-mhz wide,
+--points points) centered on n times the fundamental. Each scan is saved to
+data/<date>/<label>_<time>/ the moment it arrives, before any analysis, so a
+later failure can't lose it. Then report each harmonic's peak in dBm and in
+dBc (dB relative to the fundamental).
+
+With --atten-check, every scan is repeated with 10 dB more input attenuation,
+and each line's move relative to the fundamental says whether it's real or
+made inside the analyzer (see analytics/harmonics.py).
+"""
+
+import argparse
+import csv
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+
+from analytics.harmonics import (
+    attenuation_verdict,
+    find_peak,
+    level_at,
+    noise_floor_dbm,
+)
+from core.scan_file import save_scan
+from core.spectrum_analyzer import SpectrumAnalyzer, SpectrumScan
+from core.tinysa import MAX_ATTENUATION_DB, TinySA
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ATTEN_STEP_DB = 10
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    open_analyzer: Callable[[str], SpectrumAnalyzer] = TinySA,
+    data_root: Path = REPO_ROOT / "data",
+) -> None:
+    """Run the measurement. Tests pass in a fake analyzer and a temporary folder."""
+    parser = argparse.ArgumentParser(description="Measure harmonics with the tinySA.")
+    parser.add_argument("label", help="name for this run, e.g. vna_cw600")
+    parser.add_argument("port", help="the tinySA's serial port, e.g. COM3")
+    parser.add_argument(
+        "fundamental_mhz", type=float, help="the signal's fundamental in MHz, e.g. 200"
+    )
+    parser.add_argument(
+        "--lna",
+        required=True,
+        choices=("on", "off"),
+        help="the LNA setting on the tinySA's screen. Recorded, not changed: "
+        "keep it off for cabled signals.",
+    )
+    parser.add_argument(
+        "--harmonics",
+        type=int,
+        default=7,
+        help="how many, counting the fundamental (default 7)",
+    )
+    parser.add_argument(
+        "--atten-db", type=int, default=10, help="input attenuation in dB (default 10)"
+    )
+    parser.add_argument(
+        "--rbw-khz",
+        type=int,
+        default=30,
+        help="resolution bandwidth in kHz (default 30)",
+    )
+    parser.add_argument(
+        "--span-mhz",
+        type=float,
+        default=2.0,
+        help="width of each scan window in MHz (default 2)",
+    )
+    parser.add_argument(
+        "--points", type=int, default=201, help="points per window (default 201)"
+    )
+    parser.add_argument(
+        "--atten-check",
+        action="store_true",
+        help=f"repeat every scan with {ATTEN_STEP_DB} dB more attenuation "
+        "to catch analyzer-made lines",
+    )
+    args = parser.parse_args(argv)
+
+    # Check everything that can be checked before touching the instrument.
+    fundamental_hz = args.fundamental_mhz * 1e6
+    span_hz = args.span_mhz * 1e6
+    if args.harmonics < 1:
+        parser.error("--harmonics must be at least 1")
+    if span_hz <= 0 or fundamental_hz - span_hz / 2 <= 0:
+        parser.error(
+            "the span must be positive, and the fundamental's window "
+            "must start above 0 Hz"
+        )
+    attenuations = [args.atten_db]
+    if args.atten_check:
+        attenuations.append(args.atten_db + ATTEN_STEP_DB)
+    if args.atten_db < 0 or attenuations[-1] > MAX_ATTENUATION_DB:
+        parser.error(
+            f"attenuation must stay within 0 to {MAX_ATTENUATION_DB} dB, "
+            f"including the check's extra {ATTEN_STEP_DB} dB"
+        )
+
+    started = datetime.now().astimezone()
+    run_folder = (
+        data_root
+        / started.strftime("%Y-%m-%d")
+        / f"{args.label}_{started.strftime('%H%M%S')}"
+    )
+    if run_folder.exists():
+        raise SystemExit(
+            f"{run_folder} already exists; never mix two runs in one folder"
+        )
+
+    # Measure. Each scan is saved as soon as it arrives.
+    # (attenuation_db, harmonic) -> scan
+    scans: dict[tuple[int, int], SpectrumScan] = {}
+    with open_analyzer(args.port) as analyzer:
+        instrument = analyzer.identify()
+        print(instrument)
+        analyzer.set_rbw(args.rbw_khz)
+        for atten_db in attenuations:
+            analyzer.set_attenuation(atten_db)
+            for harmonic in range(1, args.harmonics + 1):
+                center_hz = harmonic * fundamental_hz
+                start_hz = round(center_hz - span_hz / 2)
+                stop_hz = round(center_hz + span_hz / 2)
+                scan = analyzer.scan(start_hz, stop_hz, args.points)
+                metadata = {
+                    "label": args.label,
+                    "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "instrument": instrument,
+                    "port": args.port,
+                    "fundamental_hz": f"{fundamental_hz:.0f}",
+                    "harmonic": str(harmonic),
+                    "start_hz": str(start_hz),
+                    "stop_hz": str(stop_hz),
+                    "points": str(args.points),
+                    "attenuation_db": str(atten_db),
+                    "rbw_khz": str(args.rbw_khz),
+                    "lna": f"{args.lna} (set by hand on the screen)",
+                }
+                save_scan(
+                    run_folder / f"h{harmonic}_att{atten_db}db.csv", scan, metadata
+                )
+                scans[(atten_db, harmonic)] = scan
+    print(f"Saved {len(scans)} scans to {run_folder}")
+
+    # Analyze, from the saved scans' data only.
+    rows = analyze(scans, attenuations, args.harmonics)
+    print_report(rows, args, attenuations)
+    write_summary(run_folder / "summary.csv", rows)
+
+
+def analyze(
+    scans: dict[tuple[int, int], SpectrumScan],
+    attenuations: list[int],
+    harmonic_count: int,
+) -> list[dict]:
+    """One row per harmonic: peak, dBc and, with a second attenuation, the verdict."""
+    base_db = attenuations[0]
+    peaks = {n: find_peak(scans[(base_db, n)]) for n in range(1, harmonic_count + 1)}
+    fundamental = peaks[1]
+    rows = []
+    for n, peak in peaks.items():
+        row = {
+            "harmonic": n,
+            "frequency_hz": peak.frequency_hz,
+            "level_dbm": peak.level_dbm,
+            "dbc": peak.level_dbm - fundamental.level_dbm,
+            "margin_db": peak.margin_db,
+        }
+        rows.append(row)
+
+    if len(attenuations) == 2:
+        high_db = attenuations[1]
+        shifts_db = {}  # harmonic -> level change once attenuation was added
+        margins_db = {}  # harmonic -> height above the floor in the repeat
+        for n, peak in peaks.items():
+            # Follow the same frequency point from the base scan into the repeat.
+            repeat = scans[(high_db, n)]
+            level = level_at(repeat, peak.frequency_hz)
+            shifts_db[n] = level - peak.level_dbm
+            margins_db[n] = level - noise_floor_dbm(repeat)
+        for row in rows:
+            n = row["harmonic"]
+            row["relative_shift_db"] = shifts_db[n] - shifts_db[1]
+            row["repeat_margin_db"] = margins_db[n]
+            if n == 1:
+                row["verdict"] = "reference"
+            else:
+                row["verdict"] = attenuation_verdict(
+                    shifts_db[n], shifts_db[1], margins_db[n]
+                )
+    return rows
+
+
+def print_report(
+    rows: list[dict], args: argparse.Namespace, attenuations: list[int]
+) -> None:
+    print(
+        f"\nHarmonics of {args.fundamental_mhz:.3f} MHz "
+        f"at {attenuations[0]} dB attenuation "
+        f"(RBW {args.rbw_khz} kHz, {args.span_mhz:g} MHz windows):"
+    )
+    print("  n   freq MHz  level dBm      dBc  above floor dB")
+    for row in rows:
+        print(
+            f"{row['harmonic']:3d} {row['frequency_hz'] / 1e6:10.3f}"
+            f" {row['level_dbm']:10.2f} {row['dbc']:8.2f} {row['margin_db']:15.1f}"
+        )
+    if len(attenuations) == 2:
+        print(
+            f"\nAttenuation check, {attenuations[0]} -> {attenuations[1]} dB "
+            "(each line's move relative to the fundamental's):"
+        )
+        print("  n  move dB  above floor dB  verdict")
+        for row in rows:
+            print(
+                f"{row['harmonic']:3d} {row['relative_shift_db']:+8.2f}"
+                f" {row['repeat_margin_db']:15.1f}  {row['verdict']}"
+            )
+
+
+def write_summary(path: Path, rows: list[dict]) -> None:
+    """Write the report's numbers to a new CSV next to the raw scans."""
+    with path.open("x", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    print(f"\nSummary saved to {path}")
+
+
+if __name__ == "__main__":
+    main()
