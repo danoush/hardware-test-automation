@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/danoush/hardware-test-automation/actions/workflows/tests.yml/badge.svg)](https://github.com/danoush/hardware-test-automation/actions/workflows/tests.yml)
 
-Python test automation built around real instruments: a NanoVNA-H vector network analyzer driven over USB serial, and an OWON XDM1041 bench multimeter driven over SCPI with PyVISA. A bench script recalls a calibration slot, refuses to measure unless the analyzer reports a complete calibration, sweeps, saves the raw data and, given a part name, grades it PASS or FAIL against limits kept in a config file. A pytest suite runs on every push without hardware, using fakes that replay output captured from the instruments.
+Python test automation built around real instruments: a NanoVNA-H vector network analyzer and a tinySA Ultra+ spectrum analyzer, both driven over their USB serial shells, and an OWON XDM1041 bench multimeter driven over SCPI with PyVISA. One bench script recalls a calibration slot, refuses to measure unless the analyzer reports a complete calibration, sweeps, saves the raw data and, given a part name, grades it PASS or FAIL against limits kept in a config file. Another measures a signal's harmonics on the spectrum analyzer and checks that each one is real by repeating every scan with more input attenuation. A pytest suite runs on every push without hardware, using fakes that replay output captured from the instruments.
 
 I'm building this toward test and validation work in RF, optical transceivers and silicon photonics. Everything outside `prototypes/` runs against real instruments.
 
