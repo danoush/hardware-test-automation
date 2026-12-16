@@ -14,6 +14,11 @@ dBc (dB relative to the fundamental).
 With --atten-check, every scan is repeated with 10 dB more input attenuation,
 and each line's move relative to the fundamental says whether it's real or
 made inside the analyzer (see analytics/harmonics.py).
+
+Before measuring, the script sets the external gain (--ext-gain-db, default
+0), which the tinySA can't report, and reads the calibration. Every scan
+records the calibration's fingerprint, and the first run with a new
+calibration saves its tables to data/calibrations/tinysa_<fingerprint>.csv.
 """
 
 import argparse
@@ -28,9 +33,10 @@ from analytics.harmonics import (
     level_at,
     noise_floor_dbm,
 )
+from core.calibration import save_calibration
 from core.scan_file import save_scan
 from core.spectrum_analyzer import SpectrumAnalyzer, SpectrumScan
-from core.tinysa import MAX_ATTENUATION_DB, TinySA
+from core.tinysa import EXT_GAIN_RANGE_DB, MAX_ATTENUATION_DB, TinySA
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ATTEN_STEP_DB = 10
@@ -80,6 +86,14 @@ def main(
         "--points", type=int, default=201, help="points per window (default 201)"
     )
     parser.add_argument(
+        "--ext-gain-db",
+        type=float,
+        default=0.0,
+        help="external gain (or loss) for the tinySA to compensate, in dB "
+        "(default 0: a direct connection). Sent on every run, since the tinySA "
+        "can't report it.",
+    )
+    parser.add_argument(
         "--atten-check",
         action="store_true",
         help=f"repeat every scan with {ATTEN_STEP_DB} dB more attenuation "
@@ -105,6 +119,9 @@ def main(
             f"attenuation must stay within 0 to {MAX_ATTENUATION_DB} dB, "
             f"including the check's extra {ATTEN_STEP_DB} dB"
         )
+    low_db, high_db = EXT_GAIN_RANGE_DB
+    if not low_db <= args.ext_gain_db <= high_db:
+        parser.error(f"--ext-gain-db must be from {low_db:g} to {high_db:g}")
 
     started = datetime.now().astimezone()
     run_folder = (
@@ -123,6 +140,16 @@ def main(
     with open_analyzer(args.port) as analyzer:
         instrument = analyzer.identify()
         print(instrument)
+        analyzer.set_external_gain(args.ext_gain_db)
+        calibration = analyzer.calibration()
+        print(f"Calibration fingerprint: {calibration.fingerprint}")
+        cal_path = data_root / "calibrations" / f"tinysa_{calibration.fingerprint}.csv"
+        cal_extra = {
+            "first_seen": started.isoformat(timespec="seconds"),
+            "instrument": instrument,
+        }
+        if save_calibration(cal_path, calibration.to_text(cal_extra)):
+            print(f"New calibration: saved its tables to {cal_path}")
         analyzer.set_rbw(args.rbw_khz)
         for atten_db in attenuations:
             analyzer.set_attenuation(atten_db)
@@ -144,6 +171,8 @@ def main(
                     "attenuation_db": str(atten_db),
                     "rbw_khz": str(args.rbw_khz),
                     "lna": f"{args.lna} (set by hand on the screen)",
+                    "ext_gain_db": f"{args.ext_gain_db:g}",
+                    **calibration.metadata(),
                 }
                 save_scan(
                     run_folder / f"h{harmonic}_att{atten_db}db.csv", scan, metadata

@@ -22,11 +22,26 @@ tinySA Ultra.
 
 On Dec 9, 10 dB more attenuation left every NanoVNA harmonic in place on the
 screen: the tinySA corrects its displayed levels for the attenuator.
+
+Calibration replies, captured Dec 15 after a level calibration from the
+screen (CONFIG > LEVEL CAL):
+- "leveloffset" prints one "leveloffset <name> <dB>" line per offset (22).
+- "correction <table>" prints "index frequency value", then 20 rows of
+  "correction <table> <index> <Hz> <dB>". Every table reads 0.0 dB at 30 MHz,
+  the internal reference's frequency. With no table named, "correction" prints
+  only a usage line listing the tables (and "off" and "on").
+- "freq_corr" prints the reference oscillator's correction, "0 ppb".
+- "ext_gain" with no value prints only "usage: ext_gain -100.0..+100.0", even
+  though tinysa.org says it shows the current value. It can't be read back, so
+  the bench script sets it on every run.
 """
+
+from dataclasses import dataclass
 
 import numpy as np
 import serial
 
+from core.calibration import fingerprint_of
 from core.serial_shell import SerialShell
 from core.spectrum_analyzer import SpectrumAnalyzer, SpectrumScan
 
@@ -39,6 +54,11 @@ SCAN_OUTMASK = 3  # bit 0: frequency, bit 1: measured level
 # by a real fraction of a step. Anything beyond this fraction of a step means
 # the tinySA scanned something other than what was asked (a clamped range).
 GRID_TOLERANCE = 0.05
+# The correction tables captured Dec 15. The usage line also lists direct,
+# direct_lna and four output tables; they aren't captured yet, so they aren't read.
+CORRECTION_TABLES = ("low", "lna", "ultra", "ultra_lna", "harm", "harm_lna")
+CORRECTION_POINTS = 20
+EXT_GAIN_RANGE_DB = (-100.0, 100.0)  # from "ext_gain"'s usage line
 
 
 def parse_scan(
@@ -84,6 +104,132 @@ def parse_scan(
             f"(tolerance {tolerance_hz:.0f} Hz): the tinySA scanned a different range"
         )
     return scan
+
+
+def parse_level_offsets(lines: list[str]) -> dict[str, float]:
+    """Parse "leveloffset": one "leveloffset <name> <dB>" line per offset."""
+    offsets = {}
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 3 or fields[0] != "leveloffset":
+            raise ValueError(
+                f"'leveloffset' printed {line!r}; expected 'leveloffset <name> <dB>'"
+            )
+        name, value = fields[1], fields[2]
+        if name in offsets:
+            raise ValueError(f"'leveloffset' printed {name!r} twice")
+        try:
+            offsets[name] = float(value)
+        except ValueError as err:
+            raise ValueError(
+                f"'leveloffset' printed {line!r}; {value!r} isn't a number"
+            ) from err
+    if not offsets:
+        raise ValueError("'leveloffset' printed nothing")
+    return offsets
+
+
+def parse_correction(lines: list[str], table: str) -> tuple[np.ndarray, np.ndarray]:
+    """Parse "correction <table>": a header line, then CORRECTION_POINTS rows of
+    "correction <table> <index> <Hz> <dB>" with indexes 0, 1, 2, ... in order and
+    frequencies strictly ascending.
+
+    Returns:
+        (frequency_hz, value_db): two float arrays.
+    """
+    command = f"correction {table}"
+    if not lines or lines[0] != "index frequency value":
+        raise ValueError(
+            f"{command!r} didn't start with 'index frequency value': {lines[:1]!r}"
+        )
+    rows = lines[1:]
+    if len(rows) != CORRECTION_POINTS:
+        raise ValueError(
+            f"{command!r}: expected {CORRECTION_POINTS} rows, got {len(rows)}"
+        )
+    frequency_hz = np.empty(CORRECTION_POINTS)
+    value_db = np.empty(CORRECTION_POINTS)
+    for index, line in enumerate(rows):
+        fields = line.split()
+        if len(fields) != 5 or fields[:3] != ["correction", table, str(index)]:
+            raise ValueError(
+                f"{command!r}, row {index}: expected "
+                f"'correction {table} {index} <Hz> <dB>', got {line!r}"
+            )
+        try:
+            frequency_hz[index] = int(fields[3])
+            value_db[index] = float(fields[4])
+        except ValueError as err:
+            raise ValueError(
+                f"{command!r}, row {index} isn't numbers: {line!r}"
+            ) from err
+    if not np.all(np.diff(frequency_hz) > 0):
+        raise ValueError(f"{command!r}: the frequencies must be strictly ascending")
+    return frequency_hz, value_db
+
+
+def parse_freq_corr(lines: list[str]) -> int:
+    """Parse "freq_corr": one line, "<whole number> ppb"."""
+    if len(lines) != 1 or not lines[0].endswith(" ppb"):
+        raise ValueError(f"'freq_corr' printed {lines!r}; expected one line '<n> ppb'")
+    try:
+        return int(lines[0].removesuffix(" ppb"))
+    except ValueError as err:
+        raise ValueError(
+            f"'freq_corr' printed {lines[0]!r}; not a whole number of ppb"
+        ) from err
+
+
+# frozen=True and eq=False for the same reasons as SweepResult in core/vna.py.
+@dataclass(frozen=True, eq=False)
+class TinySACalibration:
+    """The tinySA's level calibration and correction tables.
+
+    Attributes:
+        level_offsets_db: {name: dB} from "leveloffset", e.g. {"low": 0.5, ...}.
+        corrections: {table in CORRECTION_TABLES: (frequency_hz, value_db)}.
+        freq_corr_ppb: the reference oscillator's correction ("freq_corr").
+    """
+
+    level_offsets_db: dict[str, float]
+    corrections: dict[str, tuple[np.ndarray, np.ndarray]]
+    freq_corr_ppb: int
+
+    @property
+    def fingerprint(self) -> str:
+        """12 hex digits that identify these offsets, tables and correction."""
+        parts = []
+        for name in sorted(self.level_offsets_db):
+            parts += [name, np.array([self.level_offsets_db[name]])]
+        for table in sorted(self.corrections):
+            frequency_hz, value_db = self.corrections[table]
+            parts += [table, frequency_hz, value_db]
+        parts += ["freq_corr_ppb", np.array([self.freq_corr_ppb])]
+        return fingerprint_of(*parts)
+
+    def metadata(self) -> dict[str, str]:
+        """Short facts to save with every scan."""
+        return {
+            "cal_fingerprint": self.fingerprint,
+            "freq_corr_ppb": str(self.freq_corr_ppb),
+        }
+
+    def to_text(self, extra: dict[str, str]) -> str:
+        """The calibration as CSV text: "# key: value" lines (`extra` first, then
+        one per level offset), a line naming the columns, then one row per
+        correction point."""
+        lines = [
+            f"# {key}: {value}" for key, value in {**extra, **self.metadata()}.items()
+        ]
+        lines += [
+            f"# leveloffset_{name}: {value:g}"
+            for name, value in self.level_offsets_db.items()
+        ]
+        lines.append("# table,index,frequency_hz,value_db")
+        for table, (frequency_hz, value_db) in self.corrections.items():
+            for index, (hz, db) in enumerate(zip(frequency_hz, value_db, strict=True)):
+                lines.append(f"{table},{index},{hz:.0f},{db:g}")
+        return "\n".join(lines) + "\n"
 
 
 class TinySA(SpectrumAnalyzer):
@@ -157,6 +303,37 @@ class TinySA(SpectrumAnalyzer):
             )
         self._set(f"rbw {khz}")
 
+    def set_external_gain(self, db: float) -> None:
+        """Set the external gain (or loss) that the tinySA compensates for, in dB.
+
+        0 means a direct connection. "ext_gain" can't be read back, so the
+        bench script sets it on every run instead of trusting what was left.
+        """
+        low, high = EXT_GAIN_RANGE_DB
+        if not isinstance(db, int | float) or not low <= db <= high:
+            raise ValueError(
+                f"External gain must be a number from {low:g} to {high:g} dB, "
+                f"got {db!r}"
+            )
+        self._set(f"ext_gain {db:g}")
+
+    def calibration(self) -> TinySACalibration:
+        """Read the level calibration and correction tables. Changes nothing.
+
+        Sends "leveloffset", "correction <table>" for each of CORRECTION_TABLES,
+        and "freq_corr".
+
+        Raises:
+            ValueError: if a reply doesn't have the format captured Dec 15.
+        """
+        level_offsets_db = parse_level_offsets(self._shell.query("leveloffset"))
+        corrections = {
+            table: parse_correction(self._shell.query(f"correction {table}"), table)
+            for table in CORRECTION_TABLES
+        }
+        freq_corr_ppb = parse_freq_corr(self._shell.query("freq_corr"))
+        return TinySACalibration(level_offsets_db, corrections, freq_corr_ppb)
+
     def scan(self, start_hz: float, stop_hz: float, points: int) -> SpectrumScan:
         """Scan now with "scan START STOP POINTS 3" and return the result.
 
@@ -189,9 +366,9 @@ class TinySA(SpectrumAnalyzer):
         """Send a settings command that should print nothing.
 
         Raises:
-            ValueError: if it prints anything, such as a usage message. These
-                commands come from the documentation, not a capture, so the
-                first bench run is what confirms them.
+            ValueError: if it prints anything, such as a usage message.
+                "attenuate" and "rbw" printed nothing on Dec 14; "ext_gain <dB>"
+                isn't captured yet, so its first bench run confirms it.
         """
         reply = self._shell.query(command)
         if reply:

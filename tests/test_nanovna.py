@@ -2,16 +2,28 @@
 
 The fixture and the canned replies below are real output from our NanoVNA-H
 (firmware 1.2.50), captured with nothing connected to either port.
+The calibration fixtures (Dec 15) hold the replies with slots 2 and 0
+recalled; the error terms are stored in the analyzer, so they don't depend on
+what was connected.
 Run with:  pytest tests/test_nanovna.py -x   (-x stops at the first failure)
 """
 
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 import serial
+from serial_fakes import replies_from_capture
 
-from core.nanovna import NanoVNA, SyncError, missing_cal_flags, parse_scan
+from core.nanovna import (
+    ERROR_TERMS,
+    NanoVNA,
+    NanoVNACalibration,
+    SyncError,
+    missing_cal_flags,
+    parse_scan,
+)
 from core.vna import SweepResult
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -313,3 +325,219 @@ def test_flags_must_be_whole_words():
 )
 def test_missing_cal_flags(status, expected):
     assert missing_cal_flags(status) == expected
+
+
+# ---------- calibration(): the loaded calibration and the sweep settings ----------
+
+SLOT2_REPLIES = replies_from_capture(FIXTURES / "nanovna_calibration_slot2.txt")
+SLOT0_REPLIES = replies_from_capture(FIXTURES / "nanovna_calibration_slot0.txt")
+CALIBRATION_COMMANDS = [
+    b"cal\r",
+    b"frequencies\r",
+    b"data 2\r",
+    b"data 3\r",
+    b"data 4\r",
+    b"data 5\r",
+    b"data 6\r",
+    b"edelay\r",
+    b"s21offset\r",
+    b"power\r",
+    b"bandwidth\r",
+    b"threshold\r",
+]
+# What the bench script should print for slot 2 while it holds the Nov 19
+# calibration, and for the factory calibration in slot 0.
+SLOT2_FINGERPRINT = "0ae4dddd085c"
+SLOT0_FINGERPRINT = "7b0741b17163"
+
+
+def with_reply(replies, command, old, new):
+    """A copy of `replies` with the bytes `old` replaced by `new` in the reply
+    to `command` (a str such as "data 2"). `old` must appear exactly once."""
+    key = command.encode("ascii") + b"\r"
+    assert replies[key].count(old) == 1, f"{old!r} must appear once in {command!r}"
+    return {**replies, key: replies[key].replace(old, new)}
+
+
+def db(value):
+    return 20 * np.log10(abs(value))
+
+
+def test_calibration_reads_the_captured_slot_2():
+    vna, fake = connected_vna(SLOT2_REPLIES)
+    cal = vna.calibration()
+
+    assert fake.written == [WAKE, *CALIBRATION_COMMANDS]  # only reads, in this order
+    assert cal.status == "load isoln Es Er Et cal'ed"
+    assert len(cal.frequency_hz) == 101
+    assert cal.frequency_hz[:2].tolist() == [50000.0, 9049500.0]
+    assert cal.frequency_hz[-1] == 900000000.0
+    assert list(cal.terms) == list(ERROR_TERMS)
+    # First line of "data 2", first and last lines of "data 6", exactly as printed
+    assert cal.terms["directivity"][0] == 0.003043160 - 0.003728005j
+    assert cal.terms["isolation"][0] == -0.000001964 - 0.000014741j
+    assert cal.terms["isolation"][-1] == -0.001280316 - 0.000190651j
+    # The magnitudes in the prep doc's table (worked example 9)
+    assert db(cal.terms["directivity"][0]) == pytest.approx(-46.35, abs=0.01)
+    assert db(cal.terms["transmission_tracking"][-1]) == pytest.approx(4.34, abs=0.01)
+    assert db(cal.terms["isolation"][-1]) == pytest.approx(-57.76, abs=0.01)
+    assert cal.edelay_ps == 0.0
+    assert cal.s21offset_db == 0.0
+    assert cal.power == 255
+    assert cal.if_bandwidth_hz == 1000
+    assert cal.harmonic_threshold_hz == 300000110
+    assert cal.setting_problems() == []
+    assert cal.fingerprint == SLOT2_FINGERPRINT
+
+
+def test_the_factory_calibration_has_the_same_flags_but_another_fingerprint():
+    # The Nov 19 trap: slot 0 sets all six flags too, but reads the thru
+    # up to 0.3 dB off. The flags can't tell the two apart; the fingerprint can.
+    slot2 = connected_vna(SLOT2_REPLIES)[0].calibration()
+    slot0 = connected_vna(SLOT0_REPLIES)[0].calibration()
+    assert slot0.status == slot2.status
+    assert np.array_equal(slot0.frequency_hz, slot2.frequency_hz)
+    assert slot0.fingerprint == SLOT0_FINGERPRINT != SLOT2_FINGERPRINT
+
+
+@pytest.mark.parametrize(
+    "new_first_line, same_fingerprint",
+    [
+        (b"3.04316e-3 -0.003728005", True),  # the same numbers, written differently
+        (b"0.003043160   -0.003728005", True),  # extra spaces
+        (b"0.003043161 -0.003728005", False),  # one digit changed
+        (b"0.003043160 0.003728005", False),  # one sign changed
+    ],
+)
+def test_the_fingerprint_follows_the_values_not_the_text(
+    new_first_line, same_fingerprint
+):
+    replies = with_reply(
+        SLOT2_REPLIES, "data 2", b"0.003043160 -0.003728005", new_first_line
+    )
+    fingerprint = connected_vna(replies)[0].calibration().fingerprint
+    assert (fingerprint == SLOT2_FINGERPRINT) is same_fingerprint
+
+
+@pytest.mark.parametrize(
+    "edelay, s21offset, expected_problems",
+    [
+        (b"0.000000000", b"0.000000000", []),
+        (b"10.000000000", b"0.000000000", ["electrical delay is 10 ps"]),
+        (b"0.000000000", b"-0.500000000", ["S21 offset is -0.5 dB"]),
+        (
+            b"-2.500000000",
+            b"1.250000000",
+            ["electrical delay is -2.5 ps", "S21 offset is 1.25 dB"],
+        ),
+    ],
+)
+def test_setting_problems_name_each_setting_that_would_shift_the_data(
+    edelay, s21offset, expected_problems
+):
+    replies = with_reply(SLOT2_REPLIES, "edelay", b"0.000000000", edelay)
+    replies = with_reply(replies, "s21offset", b"0.000000000", s21offset)
+    problems = connected_vna(replies)[0].calibration().setting_problems()
+    assert len(problems) == len(expected_problems)
+    for problem, expected in zip(problems, expected_problems, strict=True):
+        assert expected in problem
+
+
+@pytest.mark.parametrize(
+    "power_line, expected",
+    [(b"power: 255", "auto"), (b"power: 2", "2"), (b"power: 0", "0")],
+)
+def test_metadata_records_the_fingerprint_and_settings(power_line, expected):
+    replies = with_reply(SLOT2_REPLIES, "power", b"power: 255", power_line)
+    replies = with_reply(
+        replies, "bandwidth", b"bandwidth 3 (1000Hz)", b"bandwidth 1 (4000Hz)"
+    )
+    cal = connected_vna(replies)[0].calibration()
+    assert cal.metadata() == {
+        "cal_fingerprint": SLOT2_FINGERPRINT,  # power and bandwidth aren't in it
+        "edelay_ps": "0",
+        "s21offset_db": "0",
+        "power": expected,
+        "if_bandwidth_hz": "4000",
+        "harmonic_threshold_hz": "300000110",
+    }
+
+
+def test_to_text_keeps_every_value_exactly():
+    cal = connected_vna(SLOT2_REPLIES)[0].calibration()
+    text = cal.to_text({"slot": "2", "first_seen": "2026-12-15T20:35:00-08:00"})
+    lines = text.splitlines()
+    assert lines[:3] == [
+        "# slot: 2",
+        "# first_seen: 2026-12-15T20:35:00-08:00",
+        "# status: load isoln Es Er Et cal'ed",
+    ]
+    assert f"# cal_fingerprint: {SLOT2_FINGERPRINT}" in lines
+    header = next(line for line in lines if line.startswith("# frequency_hz"))
+    assert header.split(",")[:3] == [
+        "# frequency_hz",
+        "directivity_re",
+        "directivity_im",
+    ]
+    table = np.loadtxt(text.splitlines(), delimiter=",")  # "#" lines are skipped
+    assert table.shape == (101, 11)
+    assert np.array_equal(table[:, 0], cal.frequency_hz)
+    for column, name in enumerate(ERROR_TERMS):
+        assert np.array_equal(table[:, 1 + 2 * column], cal.terms[name].real)
+        assert np.array_equal(table[:, 2 + 2 * column], cal.terms[name].imag)
+
+
+@pytest.mark.parametrize(
+    "command, old, new, message",
+    [
+        ("data 2", b"\r\n0.004409017 0.000846946", b"", "expected 101 lines, got 100"),
+        ("data 3", b"\r\nch> ", b"\r\n0.1 0.2\r\nch> ", "expected 101 lines, got 102"),
+        ("data 2", b"0.003043160 -0.003728005", b"0.003043160", "isn't two numbers"),
+        ("data 2", b"0.003043160 -0.003728005", b"0.1 0.2 0.3", "isn't two numbers"),
+        ("data 2", b"0.003043160 -0.003728005", b"0.1 abc", "isn't two numbers"),
+        ("data 6", b"-0.000001964 -0.000014741", b"nan 0.0", "NaN or infinite"),
+        ("frequencies", b"\r\n9049500\r\n", b"\r\n9049500.5\r\n", "whole number of Hz"),
+        ("frequencies", b"\r\n9049500\r\n", b"\r\n18049000\r\n", "strictly ascending"),
+        ("edelay", b"0.000000000", b"off", "not a number"),
+        ("power", b"power: 255", b"auto", "one line starting 'power: '"),
+        ("power", b"power: 255", b"power: high", "isn't a whole number"),
+        (
+            "threshold",
+            b"current: 300000110",
+            b"300000110",
+            "one line starting 'current: '",
+        ),
+        ("bandwidth", b"bandwidth 3 (1000Hz)", b"bandwidth 3", "expected 'bandwidth N"),
+    ],
+)
+def test_calibration_refuses_replies_it_cant_read(command, old, new, message):
+    vna, _ = connected_vna(with_reply(SLOT2_REPLIES, command, old, new))
+    with pytest.raises(ValueError, match=re.escape(message)):
+        vna.calibration()
+
+
+def test_the_record_refuses_terms_that_dont_fit_the_frequencies():
+    frequency_hz = np.array([50e3, 450e6, 900e6])
+    terms = {name: np.zeros(3, dtype=complex) for name in ERROR_TERMS}
+    settings = dict(
+        status="load isoln Es Er Et cal'ed",
+        edelay_ps=0.0,
+        s21offset_db=0.0,
+        power=255,
+        if_bandwidth_hz=1000,
+        harmonic_threshold_hz=300000110,
+    )
+    NanoVNACalibration(frequency_hz=frequency_hz, terms=terms, **settings)  # fine
+
+    short = {**terms, "isolation": np.zeros(2, dtype=complex)}
+    with pytest.raises(ValueError, match="isolation has 2 points but there are 3"):
+        NanoVNACalibration(frequency_hz=frequency_hz, terms=short, **settings)
+    missing = {name: terms[name] for name in ERROR_TERMS[:4]}
+    with pytest.raises(ValueError, match="terms must hold exactly"):
+        NanoVNACalibration(frequency_hz=frequency_hz, terms=missing, **settings)
+
+
+def test_calibration_requires_a_connection():
+    vna = NanoVNA("COM_TEST", serial_factory=lambda *args, **kwargs: FakeSerial({}))
+    with pytest.raises(ConnectionError):
+        vna.calibration()

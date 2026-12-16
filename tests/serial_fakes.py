@@ -4,6 +4,9 @@ The same fake as tests/test_nanovna.py's, in its own module so more than one
 test file can import it (pytest puts tests/ on the import path).
 """
 
+import ast
+from pathlib import Path
+
 import serial
 
 
@@ -47,3 +50,20 @@ class FakeSerial:
 def factory_for(fake):
     """A serial_factory that hands back `fake`, whatever arguments it gets."""
     return lambda *args, **kwargs: fake
+
+
+def replies_from_capture(path):
+    """Load a capture fixture into FakeSerial replies: {command + b"\\r": reply bytes}.
+
+    The file holds "'command' -> b'reply'" blocks (the reprs that
+    Claude outputs/capture_shell.py writes), with "#" comment lines on top.
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    body = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+    replies = {}
+    for block in body.strip().split("\n\n"):
+        command, _, reply = block.partition(" -> ")
+        replies[ast.literal_eval(command).encode("ascii") + b"\r"] = ast.literal_eval(
+            reply
+        )
+    return replies

@@ -12,8 +12,12 @@ import numpy as np
 
 from analytics.grading import grade_attenuation
 from analytics.limits import attenuator_limits, load_limits
+from core.calibration import save_calibration
 from core.nanovna import NanoVNA, missing_cal_flags
 from core.sweep_file import save_sweep
+
+# The sweep, which must land on the calibration's own frequency points.
+START_HZ, STOP_HZ, POINTS = 50e3, 900e6, 101
 
 parser = argparse.ArgumentParser(description="Run NanoVNA bench sweep.")
 parser.add_argument("label", help="Test or measurement name (e.g., thru_check)")
@@ -57,8 +61,29 @@ with NanoVNA("COM3") as vna:
                 f"Missing calibration flags: {', '.join(sorted(missing_cals))}; "
                 f"raw calibration status: {cal_status!r}"
             )
+
+        # The flags can't tell calibrations apart (the factory one sets all
+        # six too), so record the calibration itself, and refuse settings
+        # that would shift the data without any warning.
+        calibration = vna.calibration()
+        problems = calibration.setting_problems()
+        if problems:
+            raise SystemExit("Refusing to measure: " + "; ".join(problems))
+        planned_hz = np.linspace(START_HZ, STOP_HZ, POINTS)
+        if len(calibration.frequency_hz) != POINTS or not np.allclose(
+            calibration.frequency_hz, planned_hz, rtol=0, atol=1.0
+        ):
+            raise SystemExit(
+                f"Slot {slot} was calibrated at other frequencies "
+                f"({calibration.frequency_hz[0]:.0f} to "
+                f"{calibration.frequency_hz[-1]:.0f} Hz, "
+                f"{len(calibration.frequency_hz)} points), so the sweep wouldn't "
+                "land on its calibrated points"
+            )
+        print(f"Calibration fingerprint: {calibration.fingerprint}")
+
         start = perf_counter()
-        result = vna.measure(50e3, 900e6, 101)
+        result = vna.measure(START_HZ, STOP_HZ, POINTS)
         end = perf_counter()
         print(f"Measurement took {end - start:.3f} seconds.")
         measurement_time = datetime.now().astimezone()
@@ -69,6 +94,7 @@ with NanoVNA("COM3") as vna:
             "cal_status": cal_status,
             "firmware_version": firmware_version,
             "time": measurement_time.isoformat(timespec="seconds"),
+            **calibration.metadata(),
         }
         if limits is not None:
             nominal_db = limits.nominal_db
@@ -85,6 +111,19 @@ with NanoVNA("COM3") as vna:
         )
         save_sweep(output_path, result, metadata)
         print(f"Saved sweep to {output_path}")
+        cal_path = (
+            repo_root
+            / "data"
+            / "calibrations"
+            / f"nanovna_{calibration.fingerprint}.csv"
+        )
+        cal_extra = {
+            "first_seen": metadata["time"],
+            "slot": str(slot),
+            "firmware_version": firmware_version,
+        }
+        if save_calibration(cal_path, calibration.to_text(cal_extra)):
+            print(f"New calibration: saved its error terms to {cal_path}")
 
         # Calculate S21 in dB (Insertion Loss / Attenuation)
         s21_db = 20 * np.log10(np.abs(result.s21))

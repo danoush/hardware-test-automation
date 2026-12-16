@@ -10,13 +10,33 @@ Protocol facts, verified on our unit (NanoVNA-H, firmware 1.2.50, Nov 2026):
 - At most 101 points per sweep ("info" reports "p:101").
 - The port is native USB CDC (Windows shows "USB Serial Device"), so the baud
   rate setting is ignored. 115200 is just a conventional value.
+
+Calibration replies, captured Dec 15 with slots 0 and 2 recalled:
+- "cal" prints the same status words for both slots, "load isoln Es Er Et
+  cal'ed ", so the flags can't tell our calibration from the factory one.
+- "frequencies" prints the sweep's points, one whole number of Hz per line.
+- "data 2" to "data 6" print the loaded calibration's five error terms (see
+  ERROR_TERMS), one "real imaginary" line per point. Load match, port 2's own
+  reflection, isn't among them, which is why the NanoVNA can't correct it.
+- "edelay" and "s21offset" print one number, "0.000000000". "power" and
+  "threshold" print a usage line, then "power: 255" (automatic) and
+  "current: 300000110". "bandwidth" prints "bandwidth 3 (1000Hz)".
+
+From the firmware source (DiSlord's NanoVNA-D, main.c, checked Dec 15, 2026):
+"edelay" prints picoseconds and "s21offset" prints dB. The current source keeps
+separate S11 and S21 delays, and "edelay" alone prints S11's; whether 1.2.50
+does too is unverified. Electrical delay only rotates the phase, so it can't
+change |S21| in dB; the S21 offset shifts it directly.
 """
 
 import io
+import re
+from dataclasses import dataclass
 
 import numpy as np
 import serial
 
+from core.calibration import fingerprint_of
 from core.vna import VNA, SweepResult
 
 PROMPT = b"ch> "
@@ -74,6 +94,197 @@ def missing_cal_flags(status: str) -> frozenset[str]:
     """
     missing_cal_set = REQUIRED_CAL_FLAGS - set(status.split())
     return missing_cal_set
+
+
+# The loaded calibration's error terms, in the order "data 2" to "data 6" print
+# them ("data 0" and "data 1" are the last sweep's S11 and S21).
+ERROR_TERMS = (
+    "directivity",
+    "source_match",
+    "reflection_tracking",
+    "transmission_tracking",
+    "isolation",
+)
+FIRST_ERROR_TERM_ARRAY = 2
+AUTO_POWER = 255  # what "power" reports when the output level is automatic
+
+
+def parse_frequencies(text: str) -> np.ndarray:
+    """Parse "frequencies": one whole number of Hz per line, strictly ascending."""
+    try:
+        frequency_hz = np.array([int(line) for line in text.splitlines()], dtype=float)
+    except ValueError as err:
+        raise ValueError(
+            "'frequencies' printed a line that isn't a whole number of Hz"
+        ) from err
+    if len(frequency_hz) < 2 or not np.all(np.diff(frequency_hz) > 0):
+        raise ValueError(
+            "'frequencies' must print at least 2 strictly ascending frequencies"
+        )
+    return frequency_hz
+
+
+def parse_error_term(text: str, points: int, command: str) -> np.ndarray:
+    """Parse one "data N" reply: `points` lines of "real imaginary".
+
+    Raises:
+        ValueError: if the line count isn't `points`, or a line isn't exactly
+            two finite numbers. Never skip a line: a missing value would shift
+            every later one onto the wrong frequency.
+    """
+    lines = text.splitlines()
+    if len(lines) != points:
+        raise ValueError(f"{command!r}: expected {points} lines, got {len(lines)}")
+    values = np.empty(points, dtype=complex)
+    for index, line in enumerate(lines):
+        fields = line.split()
+        if len(fields) != 2:
+            raise ValueError(
+                f"{command!r}, line {index + 1} isn't two numbers: {line!r}"
+            )
+        try:
+            values[index] = complex(float(fields[0]), float(fields[1]))
+        except ValueError as err:
+            raise ValueError(
+                f"{command!r}, line {index + 1} isn't two numbers: {line!r}"
+            ) from err
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{command!r} contains NaN or infinite values")
+    return values
+
+
+def _parse_number(text: str, command: str) -> float:
+    """Parse a reply that's one number, like "edelay"'s "0.000000000"."""
+    try:
+        return float(text)
+    except ValueError as err:
+        raise ValueError(f"{command!r} printed {text!r}, not a number") from err
+
+
+def _whole_number_after(text: str, prefix: str, command: str) -> int:
+    """Return the whole number after `prefix` on the one line that starts with it.
+
+    "power" and "threshold" print a usage line first, then the current value,
+    e.g. "power: 255" or "current: 300000110".
+    """
+    values = [
+        line[len(prefix) :] for line in text.splitlines() if line.startswith(prefix)
+    ]
+    if len(values) != 1:
+        raise ValueError(
+            f"{command!r} printed {text!r}; expected one line starting {prefix!r}"
+        )
+    try:
+        return int(values[0])
+    except ValueError as err:
+        raise ValueError(
+            f"{command!r} printed {text!r}; {values[0]!r} isn't a whole number"
+        ) from err
+
+
+def _parse_bandwidth(text: str) -> int:
+    """Return the IF bandwidth in Hz from "bandwidth"'s "bandwidth 3 (1000Hz)"."""
+    match = re.fullmatch(r"bandwidth \d+ \((\d+)Hz\)", text)
+    if match is None:
+        raise ValueError(f"'bandwidth' printed {text!r}; expected 'bandwidth N (NHz)'")
+    return int(match.group(1))
+
+
+# frozen=True and eq=False for the same reasons as SweepResult in core/vna.py.
+@dataclass(frozen=True, eq=False)
+class NanoVNACalibration:
+    """The loaded calibration, and the settings that shape every sweep.
+
+    Attributes:
+        status: the "cal" status words, e.g. "load isoln Es Er Et cal'ed".
+        frequency_hz: the sweep's points ("frequencies"). Right after "recall"
+            they're the ones saved with the slot, where it was calibrated.
+        terms: {name in ERROR_TERMS: complex array, one value per frequency}.
+        edelay_ps: electrical delay ("edelay"), in picoseconds.
+        s21offset_db: an offset added to S21 ("s21offset"), in dB.
+        power: output drive level, 0 to 3, or AUTO_POWER ("power").
+        if_bandwidth_hz: IF bandwidth ("bandwidth"): narrower is quieter but slower.
+        harmonic_threshold_hz: above this frequency the NanoVNA measures on its
+            source's harmonics ("threshold").
+    """
+
+    status: str
+    frequency_hz: np.ndarray
+    terms: dict[str, np.ndarray]
+    edelay_ps: float
+    s21offset_db: float
+    power: int
+    if_bandwidth_hz: int
+    harmonic_threshold_hz: int
+
+    def __post_init__(self) -> None:
+        if set(self.terms) != set(ERROR_TERMS):
+            raise ValueError(f"terms must hold exactly {ERROR_TERMS}")
+        for name in ERROR_TERMS:
+            if len(self.terms[name]) != len(self.frequency_hz):
+                raise ValueError(
+                    f"{name} has {len(self.terms[name])} points but there are "
+                    f"{len(self.frequency_hz)} frequencies"
+                )
+
+    @property
+    def fingerprint(self) -> str:
+        """12 hex digits that identify these error terms at these frequencies."""
+        parts = [self.frequency_hz]
+        for name in ERROR_TERMS:
+            parts += [name, self.terms[name].real, self.terms[name].imag]
+        return fingerprint_of(*parts)
+
+    def setting_problems(self) -> list[str]:
+        """Settings that would shift the sweep data without any warning.
+
+        Returns:
+            One sentence per problem; an empty list means none.
+        """
+        problems = []
+        if self.edelay_ps != 0:
+            problems.append(
+                f"the electrical delay is {self.edelay_ps:g} ps, not 0 "
+                "(send 'edelay 0')"
+            )
+        if self.s21offset_db != 0:
+            problems.append(
+                f"the S21 offset is {self.s21offset_db:g} dB, not 0 "
+                "(send 's21offset 0')"
+            )
+        return problems
+
+    def metadata(self) -> dict[str, str]:
+        """Short facts to save with every sweep."""
+        return {
+            "cal_fingerprint": self.fingerprint,
+            "edelay_ps": f"{self.edelay_ps:g}",
+            "s21offset_db": f"{self.s21offset_db:g}",
+            "power": "auto" if self.power == AUTO_POWER else str(self.power),
+            "if_bandwidth_hz": str(self.if_bandwidth_hz),
+            "harmonic_threshold_hz": str(self.harmonic_threshold_hz),
+        }
+
+    def to_text(self, extra: dict[str, str]) -> str:
+        """The calibration as CSV text laid out like a sweep file: "# key: value"
+        lines (`extra` first), a line naming the columns, then one row per point
+        with each term's real and imaginary parts at full precision."""
+        columns = ["frequency_hz"]
+        data = [self.frequency_hz]
+        for name in ERROR_TERMS:
+            columns += [f"{name}_re", f"{name}_im"]
+            data += [self.terms[name].real, self.terms[name].imag]
+        buffer = io.StringIO()
+        for key, value in {**extra, "status": self.status, **self.metadata()}.items():
+            buffer.write(f"# {key}: {value}\n")
+        np.savetxt(
+            buffer,
+            np.column_stack(data),
+            delimiter=",",
+            header=",".join(columns),
+            fmt="%.17g",
+        )
+        return buffer.getvalue()
 
 
 class NanoVNA(VNA):
@@ -136,6 +347,38 @@ class NanoVNA(VNA):
     def identify(self) -> str:
         """Return the firmware version reported by the "version" command."""
         return self._query("version")
+
+    def calibration(self) -> NanoVNACalibration:
+        """Read the loaded calibration and the settings that shape every sweep.
+
+        Sends "cal", "frequencies", "data 2" to "data 6", "edelay", "s21offset",
+        "power", "bandwidth" and "threshold". None of them changes anything.
+
+        Raises:
+            ValueError: if a reply doesn't have the format captured from our
+                unit on Dec 15. Nothing is guessed or skipped.
+            ConnectionError: if called before connect().
+        """
+        status = self._query("cal")
+        frequency_hz = parse_frequencies(self._query("frequencies"))
+        terms = {}
+        for offset, name in enumerate(ERROR_TERMS):
+            command = f"data {FIRST_ERROR_TERM_ARRAY + offset}"
+            terms[name] = parse_error_term(
+                self._query(command), len(frequency_hz), command
+            )
+        return NanoVNACalibration(
+            status=status,
+            frequency_hz=frequency_hz,
+            terms=terms,
+            edelay_ps=_parse_number(self._query("edelay"), "edelay"),
+            s21offset_db=_parse_number(self._query("s21offset"), "s21offset"),
+            power=_whole_number_after(self._query("power"), "power: ", "power"),
+            if_bandwidth_hz=_parse_bandwidth(self._query("bandwidth")),
+            harmonic_threshold_hz=_whole_number_after(
+                self._query("threshold"), "current: ", "threshold"
+            ),
+        )
 
     def measure(self, start_hz: float, stop_hz: float, points: int) -> SweepResult:
         """Sweep now with the "scan" command and return the parsed result.

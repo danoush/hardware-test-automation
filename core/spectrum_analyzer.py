@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from core.calibration import Calibration
+
 
 # frozen=True and eq=False for the same reasons as SweepResult in core/vna.py.
 @dataclass(frozen=True, eq=False)
@@ -73,6 +75,15 @@ class SpectrumAnalyzer(ABC):
     @abstractmethod
     def set_rbw(self, khz: int) -> None:
         """Set the resolution bandwidth in kHz."""
+
+    @abstractmethod
+    def set_external_gain(self, db: float) -> None:
+        """Set the external gain (or loss) the analyzer compensates for, in dB."""
+
+    @abstractmethod
+    def calibration(self) -> Calibration:
+        """Read the analyzer's calibration: a record with a fingerprint that
+        identifies it (see core/calibration.py). Changes nothing."""
 
     @abstractmethod
     def scan(self, start_hz: float, stop_hz: float, points: int) -> SpectrumScan:

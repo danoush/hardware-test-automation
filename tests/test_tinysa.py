@@ -9,15 +9,27 @@ The silent replies to "attenuate" and "rbw" come from the documentation;
 both printed nothing on the Dec 14 bench run.
 When a level rounds to -100.0 dBm, the firmware's mantissa rolls past '9'
 to ':' and prints "-:.000000e+01"; parse_scan normalizes "-:" to "-10".
+The calibration fixture holds real replies captured Dec 15, after a level
+calibration from the screen. The silent reply to "ext_gain <dB>" is assumed:
+it isn't captured yet.
 """
 
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
-from serial_fakes import FakeSerial, factory_for
+from serial_fakes import FakeSerial, factory_for, replies_from_capture
 
-from core.tinysa import MAX_POINTS, TinySA, parse_scan
+from core.tinysa import (
+    CORRECTION_TABLES,
+    MAX_POINTS,
+    TinySA,
+    parse_correction,
+    parse_freq_corr,
+    parse_level_offsets,
+    parse_scan,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCAN_ROWS = (FIXTURES / "tinysa_scan_1150_1600_101pt.txt").read_text(encoding="ascii")
@@ -187,3 +199,158 @@ def test_parse_scan_normalizes_firmware_minus_100_dbm_overflow():
     lines = bad_rows(5, "1172500000 -:.000000e+01 0.000000000")
     scan = parse_scan(lines, 1150_000_000, 1600_000_000, 101)
     assert scan.level_dbm[5] == -100.0
+
+
+# ---------- calibration(): level offsets, correction tables, reference ----------
+
+CAL_REPLIES = replies_from_capture(FIXTURES / "tinysa_calibration.txt")
+CAL_COMMANDS = [
+    b"leveloffset\r",
+    *[f"correction {table}\r".encode("ascii") for table in CORRECTION_TABLES],
+    b"freq_corr\r",
+]
+# The fingerprint of the Dec 15 capture: what the bench script should print
+# until the tinySA is calibrated again.
+CAL_FINGERPRINT = "6375f12e94dd"
+
+
+def cal_lines(command):
+    """The lines one captured command printed, as SerialShell.query returns them."""
+    reply = CAL_REPLIES[command.encode("ascii") + b"\r"].decode("ascii")
+    return [line.rstrip() for line in reply.split("\r\n")[1:-1]]
+
+
+def with_cal_reply(command, old, new):
+    """A copy of CAL_REPLIES with the bytes `old` replaced by `new` in the reply
+    to `command` (a str such as "correction low"). `old` must appear once."""
+    key = command.encode("ascii") + b"\r"
+    assert CAL_REPLIES[key].count(old) == 1, f"{old!r} must appear once"
+    return {**CAL_REPLIES, key: CAL_REPLIES[key].replace(old, new)}
+
+
+def test_calibration_reads_the_captured_tables():
+    tinysa, fake = connected_tinysa(CAL_REPLIES)
+    cal = tinysa.calibration()
+
+    assert fake.written == [WAKE, b"info\r", *CAL_COMMANDS]  # only reads
+    assert len(cal.level_offsets_db) == 22
+    assert cal.level_offsets_db["low"] == 0.5
+    assert cal.level_offsets_db["receive_switch"] == -1.1
+    assert cal.level_offsets_db["harmonic_lna"] == 4.4
+    assert cal.level_offsets_db["direct"] == 6.1
+    assert list(cal.corrections) == list(CORRECTION_TABLES)
+    for table, (frequency_hz, value_db) in cal.corrections.items():
+        assert len(frequency_hz) == len(value_db) == 20, table
+        # Every table is referenced to the 30 MHz internal calibration signal
+        assert value_db[frequency_hz == 30e6].tolist() == [0.0], table
+    low_hz, low_db = cal.corrections["low"]
+    assert (low_hz[0], low_db[0]) == (10000.0, 14.1)
+    assert cal.corrections["harm"][0][-1] == 11e9  # beyond 32 bits: parsed exactly
+    assert cal.freq_corr_ppb == 0
+    assert cal.metadata() == {"cal_fingerprint": CAL_FINGERPRINT, "freq_corr_ppb": "0"}
+
+
+@pytest.mark.parametrize(
+    "command, old, new, same_fingerprint",
+    [
+        ("correction low", b"10000 14.1", b"10000 14.10", True),  # same value
+        ("correction low", b"10000 14.1", b"10000 14.2", False),
+        ("correction harm_lna", b"11000000000", b"10900000000", False),
+        ("leveloffset", b"leveloffset lna 2.0", b"leveloffset lna 2.1", False),
+        ("freq_corr", b"0 ppb", b"-150 ppb", False),
+    ],
+)
+def test_the_fingerprint_follows_every_value(command, old, new, same_fingerprint):
+    tinysa, _ = connected_tinysa(with_cal_reply(command, old, new))
+    fingerprint = tinysa.calibration().fingerprint
+    assert (fingerprint == CAL_FINGERPRINT) is same_fingerprint
+
+
+def test_to_text_lists_offsets_and_every_table_row():
+    cal = connected_tinysa(CAL_REPLIES)[0].calibration()
+    lines = cal.to_text({"first_seen": "2026-12-15T21:00:00-08:00"}).splitlines()
+    assert lines[0] == "# first_seen: 2026-12-15T21:00:00-08:00"
+    assert f"# cal_fingerprint: {CAL_FINGERPRINT}" in lines
+    assert "# leveloffset_receive_switch: -1.1" in lines
+    rows = [line for line in lines if not line.startswith("#")]
+    assert len(rows) == 6 * 20
+    assert rows[0] == "low,0,10000,14.1"
+    assert rows[-1].startswith("harm_lna,19,11000000000,")
+
+
+def test_parse_level_offsets_reads_names_and_values():
+    offsets = parse_level_offsets(cal_lines("leveloffset"))
+    assert list(offsets)[:3] == ["low", "low_output", "switch"]
+    assert offsets["drive2"] == -2.1
+
+
+@pytest.mark.parametrize(
+    "lines, message",
+    [
+        (["leveloffset low"], "expected 'leveloffset <name> <dB>'"),
+        (["level low 0.5"], "expected 'leveloffset <name> <dB>'"),
+        (["leveloffset low 0.5", "leveloffset low 0.6"], "'low' twice"),
+        (["leveloffset low high"], "isn't a number"),
+        ([], "printed nothing"),
+    ],
+)
+def test_parse_level_offsets_rejects_bad_lines(lines, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        parse_level_offsets(lines)
+
+
+def bad_table(row_index, new_row):
+    """The captured "correction low" lines with one data row replaced."""
+    lines = cal_lines("correction low")
+    lines[1 + row_index] = new_row
+    return lines
+
+
+@pytest.mark.parametrize(
+    "lines, message",
+    [
+        (cal_lines("correction low")[1:], "didn't start with 'index frequency value'"),
+        (cal_lines("correction low")[:-1], "expected 20 rows, got 19"),
+        (bad_table(3, "correction low 4 200000 6.0"), "row 3: expected"),  # index
+        (bad_table(3, "correction lna 3 200000 6.0"), "row 3: expected"),  # table
+        (bad_table(3, "correction low 3 200000"), "row 3: expected"),  # missing value
+        (bad_table(3, "correction low 3 200000 six"), "row 3 isn't numbers"),
+        (bad_table(3, "correction low 3 15000 6.0"), "strictly ascending"),
+    ],
+)
+def test_parse_correction_rejects_bad_tables(lines, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        parse_correction(lines, "low")
+
+
+@pytest.mark.parametrize(
+    "lines, expected",
+    [(["0 ppb"], 0), (["-150 ppb"], -150), (["2500 ppb"], 2500)],
+)
+def test_parse_freq_corr(lines, expected):
+    assert parse_freq_corr(lines) == expected
+
+
+@pytest.mark.parametrize("lines", [["0"], ["0 ppm"], ["zero ppb"], ["0 ppb", "1 ppb"]])
+def test_parse_freq_corr_rejects_other_replies(lines):
+    with pytest.raises(ValueError, match="freq_corr"):
+        parse_freq_corr(lines)
+
+
+@pytest.mark.parametrize(
+    "db, command",
+    [(0.0, b"ext_gain 0\r"), (-12.5, b"ext_gain -12.5\r"), (20, b"ext_gain 20\r")],
+)
+def test_set_external_gain_sends_ext_gain(db, command):
+    echo_only = command + b"\nch> "  # assumed silent, like attenuate and rbw
+    tinysa, fake = connected_tinysa({command: echo_only})
+    tinysa.set_external_gain(db)
+    assert fake.written[-1] == command
+
+
+@pytest.mark.parametrize("db", [100.5, -101, float("nan"), "0"])
+def test_set_external_gain_refuses_bad_values_before_sending(db):
+    tinysa, fake = connected_tinysa({})
+    with pytest.raises(ValueError):
+        tinysa.set_external_gain(db)
+    assert fake.written == [WAKE, b"info\r"]

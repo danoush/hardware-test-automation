@@ -17,6 +17,19 @@ from scripts.bench_tinysa import main
 FLOOR_DBM = -95.0
 
 
+class FakeCalibration:
+    """A simulated calibration record with a fixed fingerprint."""
+
+    fingerprint = "feedfacecafe"
+
+    def metadata(self):
+        return {"cal_fingerprint": self.fingerprint, "freq_corr_ppb": "0"}
+
+    def to_text(self, extra):
+        lines = [f"# {key}: {value}" for key, value in extra.items()]
+        return "\n".join(lines + ["# simulated calibration"]) + "\n"
+
+
 class FakeAnalyzer(SpectrumAnalyzer):
     """Returns a flat floor plus one line at the center of each scan window.
 
@@ -34,6 +47,7 @@ class FakeAnalyzer(SpectrumAnalyzer):
         self.moves_db = moves_db or {}
         self.fail_on_scan = fail_on_scan
         self.attenuations = []  # every set_attenuation() value, in order
+        self.external_gains = []  # every set_external_gain() value, in order
         self.scan_count = 0
         self.connected = False
 
@@ -52,6 +66,12 @@ class FakeAnalyzer(SpectrumAnalyzer):
     def set_rbw(self, khz):
         pass
 
+    def set_external_gain(self, db):
+        self.external_gains.append(db)
+
+    def calibration(self):
+        return FakeCalibration()
+
     def scan(self, start_hz, stop_hz, points):
         self.scan_count += 1
         if self.scan_count == self.fail_on_scan:
@@ -68,7 +88,7 @@ class FakeAnalyzer(SpectrumAnalyzer):
 
 def run(argv, fake, tmp_path):
     main(argv, open_analyzer=lambda port: fake, data_root=tmp_path)
-    (run_folder,) = list(tmp_path.glob("*/*"))  # data/<date>/<label>_<time>
+    (run_folder,) = list(tmp_path.glob("20*/*"))  # data/<date>/<label>_<time>
     return run_folder
 
 
@@ -90,7 +110,12 @@ def test_saves_every_scan_and_reports_dbc(tmp_path, capsys):
     assert metadata["start_hz"] == "599000000"
     assert metadata["stop_hz"] == "601000000"
     assert metadata["lna"].startswith("off")
+    assert metadata["ext_gain_db"] == "0"
+    assert metadata["cal_fingerprint"] == "feedfacecafe"
     assert scan.level_dbm.max() == -22.9
+    assert fake.external_gains == [0.0]  # set on every run, even to 0
+    cal_file = tmp_path / "calibrations" / "tinysa_feedfacecafe.csv"
+    assert "# instrument: FAKE ANALYZER, simulated" in cal_file.read_text("utf-8")
 
     out = capsys.readouterr().out
     assert "-11.00" in out  # 3rd harmonic: -22.9 - (-11.9) dBc
@@ -148,6 +173,7 @@ def test_scans_taken_before_a_failure_are_already_saved(tmp_path):
         ["--atten-db", "25", "--atten-check"],  # 35 dB is beyond the tinySA's 31
         ["--harmonics", "0"],
         ["--span-mhz", "500"],  # the fundamental's window would start below 0 Hz
+        ["--ext-gain-db", "150"],  # beyond the tinySA's +100 dB
     ],
 )
 def test_bad_arguments_stop_before_the_analyzer_opens(tmp_path, extra_args):
@@ -161,3 +187,53 @@ def test_bad_arguments_stop_before_the_analyzer_opens(tmp_path, extra_args):
             data_root=tmp_path,
         )
     assert not list(Path(tmp_path).iterdir())
+
+
+def test_a_calibration_is_saved_once_and_recorded_in_every_run(tmp_path, capsys):
+    argv = ["COM_TEST", "200", "--lna", "off", "--harmonics", "2"]
+    main(
+        ["run1", *argv],
+        open_analyzer=lambda port: FakeAnalyzer(
+            {1: -11.9, 2: -47.5}, fundamental_hz=200e6
+        ),
+        data_root=tmp_path,
+    )
+    assert "New calibration" in capsys.readouterr().out
+    cal_file = tmp_path / "calibrations" / "tinysa_feedfacecafe.csv"
+    first_text = cal_file.read_text(encoding="utf-8")
+
+    main(
+        ["run2", *argv],
+        open_analyzer=lambda port: FakeAnalyzer(
+            {1: -11.9, 2: -47.5}, fundamental_hz=200e6
+        ),
+        data_root=tmp_path,
+    )
+    out = capsys.readouterr().out
+    assert "Calibration fingerprint: feedfacecafe" in out
+    assert "New calibration" not in out
+    assert cal_file.read_text(encoding="utf-8") == first_text  # not rewritten
+    assert len(list((tmp_path / "calibrations").iterdir())) == 1
+    for scan_file in tmp_path.glob("20*/run2_*/h*.csv"):
+        assert load_scan(scan_file)[1]["cal_fingerprint"] == "feedfacecafe"
+
+
+def test_ext_gain_db_is_sent_and_recorded(tmp_path):
+    fake = FakeAnalyzer({1: -11.9}, fundamental_hz=200e6)
+    run_folder = run(
+        [
+            "with_pad",
+            "COM_TEST",
+            "200",
+            "--lna",
+            "off",
+            "--harmonics",
+            "1",
+            "--ext-gain-db",
+            "-10",
+        ],
+        fake,
+        tmp_path,
+    )
+    assert fake.external_gains == [-10.0]
+    assert load_scan(run_folder / "h1_att10db.csv")[1]["ext_gain_db"] == "-10"
