@@ -1,9 +1,13 @@
 """Run a NanoVNA sweep and save its raw data and measurement metadata.
 
 Usage: python scripts/bench_nanovna.py <label> <slot> [part]
+
+main() takes the analyzer and the repo folder as arguments, so
+tests/test_bench_nanovna.py can run it against replies captured from ours.
 """
 
 import argparse
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
@@ -16,146 +20,161 @@ from core.calibration import save_calibration
 from core.nanovna import NanoVNA, missing_cal_flags
 from core.sweep_file import save_sweep
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 # The sweep, which must land on the calibration's own frequency points.
 START_HZ, STOP_HZ, POINTS = 50e3, 900e6, 101
 
-parser = argparse.ArgumentParser(description="Run NanoVNA bench sweep.")
-parser.add_argument("label", help="Test or measurement name (e.g., thru_check)")
-parser.add_argument(
-    "slot",
-    type=int,
-    choices=range(5),
-    metavar="slot",
-    help="Saved calibration/recall slot number (0-4)",
-)
-parser.add_argument(
-    "part", nargs="?", default=None, help="Optional part/standard type (e.g., thru)"
-)
-args = parser.parse_args()
-label = args.label
-slot = args.slot
-part = args.part  # None when no part is given
 
-repo_root = Path(__file__).resolve().parents[1]
-limits = None
+def main(
+    argv: Sequence[str] | None = None,
+    open_vna: Callable[[str], NanoVNA] = NanoVNA,
+    repo_root: Path = REPO_ROOT,
+) -> None:
+    """Run one sweep. Tests pass in a fake NanoVNA and a temporary folder."""
+    parser = argparse.ArgumentParser(description="Run NanoVNA bench sweep.")
+    parser.add_argument("label", help="Test or measurement name (e.g., thru_check)")
+    parser.add_argument(
+        "slot",
+        type=int,
+        choices=range(5),
+        metavar="slot",
+        help="Saved calibration/recall slot number (0-4)",
+    )
+    parser.add_argument(
+        "part", nargs="?", default=None, help="Optional part/standard type (e.g., thru)"
+    )
+    args = parser.parse_args(argv)
+    label = args.label
+    slot = args.slot
+    part = args.part  # None when no part is given
 
-if part is not None:
-    config = load_limits()
-    limits = attenuator_limits(config, part)
+    limits = None
 
-with NanoVNA("COM3") as vna:
-    try:
-        recall_reply = vna._query(f"recall {slot}")
-        if recall_reply:
-            raise SystemExit(
-                f"Could not recall calibration slot {slot!r}: {recall_reply}"
+    if part is not None:
+        config = load_limits()
+        limits = attenuator_limits(config, part)
+
+    with open_vna("COM3") as vna:
+        try:
+            recall_reply = vna._query(f"recall {slot}")
+            if recall_reply:
+                raise SystemExit(
+                    f"Could not recall calibration slot {slot!r}: {recall_reply}"
+                )
+
+            firmware_version = vna.identify()
+            print(firmware_version)
+
+            cal_status = vna._query("cal")
+            missing_cals = missing_cal_flags(cal_status)
+            if missing_cals:
+                raise SystemExit(
+                    f"Missing calibration flags: {', '.join(sorted(missing_cals))}; "
+                    f"raw calibration status: {cal_status!r}"
+                )
+
+            # The flags can't tell calibrations apart (the factory one sets all
+            # six too), so record the calibration itself, and refuse settings
+            # that would shift the data without any warning.
+            calibration = vna.calibration()
+            problems = calibration.setting_problems()
+            if problems:
+                raise SystemExit("Refusing to measure: " + "; ".join(problems) + ".")
+            planned_hz = np.linspace(START_HZ, STOP_HZ, POINTS)
+            if len(calibration.frequency_hz) != POINTS or not np.allclose(
+                calibration.frequency_hz, planned_hz, rtol=0, atol=1.0
+            ):
+                raise SystemExit(
+                    f"Slot {slot} was calibrated at other frequencies "
+                    f"({calibration.frequency_hz[0]:.0f} to "
+                    f"{calibration.frequency_hz[-1]:.0f} Hz, "
+                    f"{len(calibration.frequency_hz)} points), so the sweep wouldn't "
+                    "land on its calibrated points"
+                )
+            print(f"Calibration fingerprint: {calibration.fingerprint}")
+
+            start = perf_counter()
+            result = vna.measure(START_HZ, STOP_HZ, POINTS)
+            end = perf_counter()
+            print(f"Measurement took {end - start:.3f} seconds.")
+            measurement_time = datetime.now().astimezone()
+
+            metadata = {
+                "label": label,
+                "slot": str(slot),
+                "cal_status": cal_status,
+                "firmware_version": firmware_version,
+                "time": measurement_time.isoformat(timespec="seconds"),
+                **calibration.metadata(),
+            }
+            if limits is not None:
+                nominal_db = limits.nominal_db
+                tolerance_db = limits.tolerance_db
+                grade = grade_attenuation(
+                    result, nominal_db, tolerance_db, limits.band_hz
+                )
+                grade_outcome = "PASS" if grade.passed else "FAIL"
+                metadata.update({"part": part, "result": grade_outcome})
+
+            output_path = (
+                repo_root
+                / "data"
+                / measurement_time.strftime("%Y-%m-%d")
+                / f"{label}_{measurement_time.strftime('%H%M%S')}.csv"
             )
-
-        firmware_version = vna.identify()
-        print(firmware_version)
-
-        cal_status = vna._query("cal")
-        missing_cals = missing_cal_flags(cal_status)
-        if missing_cals:
-            raise SystemExit(
-                f"Missing calibration flags: {', '.join(sorted(missing_cals))}; "
-                f"raw calibration status: {cal_status!r}"
+            save_sweep(output_path, result, metadata)
+            print(f"Saved sweep to {output_path}")
+            cal_path = (
+                repo_root
+                / "data"
+                / "calibrations"
+                / f"nanovna_{calibration.fingerprint}.csv"
             )
+            cal_extra = {
+                "first_seen": metadata["time"],
+                "slot": str(slot),
+                "firmware_version": firmware_version,
+            }
+            if save_calibration(cal_path, calibration.to_text(cal_extra)):
+                print(f"New calibration: saved its error terms to {cal_path}")
 
-        # The flags can't tell calibrations apart (the factory one sets all
-        # six too), so record the calibration itself, and refuse settings
-        # that would shift the data without any warning.
-        calibration = vna.calibration()
-        problems = calibration.setting_problems()
-        if problems:
-            raise SystemExit("Refusing to measure: " + "; ".join(problems))
-        planned_hz = np.linspace(START_HZ, STOP_HZ, POINTS)
-        if len(calibration.frequency_hz) != POINTS or not np.allclose(
-            calibration.frequency_hz, planned_hz, rtol=0, atol=1.0
-        ):
-            raise SystemExit(
-                f"Slot {slot} was calibrated at other frequencies "
-                f"({calibration.frequency_hz[0]:.0f} to "
-                f"{calibration.frequency_hz[-1]:.0f} Hz, "
-                f"{len(calibration.frequency_hz)} points), so the sweep wouldn't "
-                "land on its calibrated points"
+            # Calculate S21 in dB (Insertion Loss / Attenuation)
+            s21_db = 20 * np.log10(np.abs(result.s21))
+
+            # Specify S21 in dB at 0.05 MHz, 450.025 MHz, and 900 MHz (given above, just isolated here)
+            # Automatically pick 5 evenly-spaced sample points across the 101-point sweep
+            num_samples = 5
+            indices = np.linspace(
+                0, len(result.frequency_hz) - 1, num_samples, dtype=int
             )
-        print(f"Calibration fingerprint: {calibration.fingerprint}")
+            s21_db_samples = s21_db[indices]
 
-        start = perf_counter()
-        result = vna.measure(START_HZ, STOP_HZ, POINTS)
-        end = perf_counter()
-        print(f"Measurement took {end - start:.3f} seconds.")
-        measurement_time = datetime.now().astimezone()
+            # Calculate S11 in dB (Reflection / Return Loss)
+            s11_db = 20 * np.log10(np.abs(result.s11))
 
-        metadata = {
-            "label": label,
-            "slot": str(slot),
-            "cal_status": cal_status,
-            "firmware_version": firmware_version,
-            "time": measurement_time.isoformat(timespec="seconds"),
-            **calibration.metadata(),
-        }
-        if limits is not None:
-            nominal_db = limits.nominal_db
-            tolerance_db = limits.tolerance_db
-            grade = grade_attenuation(result, nominal_db, tolerance_db, limits.band_hz)
-            grade_outcome = "PASS" if grade.passed else "FAIL"
-            metadata.update({"part": part, "result": grade_outcome})
+            # Find the maximum (worst) S11 value across the sweep
+            # (Since they are negative numbers, max() finds the number closest to 0 / least negative)
+            worst_s11 = np.max(s11_db)
 
-        output_path = (
-            repo_root
-            / "data"
-            / measurement_time.strftime("%Y-%m-%d")
-            / f"{label}_{measurement_time.strftime('%H%M%S')}.csv"
-        )
-        save_sweep(output_path, result, metadata)
-        print(f"Saved sweep to {output_path}")
-        cal_path = (
-            repo_root
-            / "data"
-            / "calibrations"
-            / f"nanovna_{calibration.fingerprint}.csv"
-        )
-        cal_extra = {
-            "first_seen": metadata["time"],
-            "slot": str(slot),
-            "firmware_version": firmware_version,
-        }
-        if save_calibration(cal_path, calibration.to_text(cal_extra)):
-            print(f"New calibration: saved its error terms to {cal_path}")
+            print("S21 in dB:")
+            for freq, db in zip(result.frequency_hz, s21_db):
+                print(f"{freq / 1e6:8.3f} MHz: {db:.2f} dB")
+            print("\nS21 samples at target frequencies:")
+            for freq, val in zip(result.frequency_hz[indices], s21_db_samples):
+                print(f"{freq / 1e6:8.3f} MHz: {val:.2f} dB")
+            print(f"\nWorst S11 (Reflection):\n{worst_s11:.2f} dB")
+            print("\nCalibration data:", cal_status)
+            print("\nIF Bandwidth:", vna._query("bandwidth"))
+            if limits is not None:
+                print(f"\nNominal dB: {nominal_db}")
+                print(f"\nTolerance dB: {tolerance_db}")
+                print(
+                    f"{grade_outcome}: worst error {grade.worst_error_db:+.3f} dB "
+                    f"at {grade.worst_frequency_hz / 1e6:.3f} MHz"
+                )
+        finally:
+            vna._query("resume")
 
-        # Calculate S21 in dB (Insertion Loss / Attenuation)
-        s21_db = 20 * np.log10(np.abs(result.s21))
 
-        # Specify S21 in dB at 0.05 MHz, 450.025 MHz, and 900 MHz (given above, just isolated here)
-        # Automatically pick 5 evenly-spaced sample points across the 101-point sweep
-        num_samples = 5
-        indices = np.linspace(0, len(result.frequency_hz) - 1, num_samples, dtype=int)
-        s21_db_samples = s21_db[indices]
-
-        # Calculate S11 in dB (Reflection / Return Loss)
-        s11_db = 20 * np.log10(np.abs(result.s11))
-
-        # Find the maximum (worst) S11 value across the sweep
-        # (Since they are negative numbers, max() finds the number closest to 0 / least negative)
-        worst_s11 = np.max(s11_db)
-
-        print("S21 in dB:")
-        for freq, db in zip(result.frequency_hz, s21_db):
-            print(f"{freq / 1e6:8.3f} MHz: {db:.2f} dB")
-        print("\nS21 samples at target frequencies:")
-        for freq, val in zip(result.frequency_hz[indices], s21_db_samples):
-            print(f"{freq / 1e6:8.3f} MHz: {val:.2f} dB")
-        print(f"\nWorst S11 (Reflection):\n{worst_s11:.2f} dB")
-        print("\nCalibration data:", cal_status)
-        print("\nIF Bandwidth:", vna._query("bandwidth"))
-        if limits is not None:
-            print(f"\nNominal dB: {nominal_db}")
-            print(f"\nTolerance dB: {tolerance_db}")
-            print(
-                f"{grade_outcome}: worst error {grade.worst_error_db:+.3f} dB "
-                f"at {grade.worst_frequency_hz / 1e6:.3f} MHz"
-            )
-    finally:
-        vna._query("resume")
+if __name__ == "__main__":
+    main()

@@ -10,8 +10,8 @@ both printed nothing on the Dec 14 bench run.
 When a level rounds to -100.0 dBm, the firmware's mantissa rolls past '9'
 to ':' and prints "-:.000000e+01"; parse_scan normalizes "-:" to "-10".
 The calibration fixture holds real replies captured Dec 15, after a level
-calibration from the screen. The silent reply to "ext_gain <dB>" is assumed:
-it isn't captured yet.
+calibration from the screen. "ext_gain 0" printed only its echo; other
+values are assumed to answer the same way.
 """
 
 import re
@@ -211,7 +211,7 @@ CAL_COMMANDS = [
 ]
 # The fingerprint of the Dec 15 capture: what the bench script should print
 # until the tinySA is calibrated again.
-CAL_FINGERPRINT = "6375f12e94dd"
+CAL_FINGERPRINT = "bbe0eba5e603"
 
 
 def cal_lines(command):
@@ -241,8 +241,15 @@ def test_calibration_reads_the_captured_tables():
     assert list(cal.corrections) == list(CORRECTION_TABLES)
     for table, (frequency_hz, value_db) in cal.corrections.items():
         assert len(frequency_hz) == len(value_db) == 20, table
-        # Every table is referenced to the 30 MHz internal calibration signal
-        assert value_db[frequency_hz == 30e6].tolist() == [0.0], table
+        if table.startswith("direct"):
+            # The direct tables start above 30 MHz, at 140 MHz
+            assert (frequency_hz[0], frequency_hz[-1]) == (140e6, 1130e6), table
+        else:
+            # Referenced to the 30 MHz internal calibration signal
+            assert value_db[frequency_hz == 30e6].tolist() == [0.0], table
+    direct_hz, direct_db = cal.corrections["direct"]
+    assert direct_db[direct_hz == 1e9].tolist() == [0.0]
+    assert cal.corrections["direct_lna"][1][13] == 0.0  # printed as "-0.0"
     low_hz, low_db = cal.corrections["low"]
     assert (low_hz[0], low_db[0]) == (10000.0, 14.1)
     assert cal.corrections["harm"][0][-1] == 11e9  # beyond 32 bits: parsed exactly
@@ -273,7 +280,7 @@ def test_to_text_lists_offsets_and_every_table_row():
     assert f"# cal_fingerprint: {CAL_FINGERPRINT}" in lines
     assert "# leveloffset_receive_switch: -1.1" in lines
     rows = [line for line in lines if not line.startswith("#")]
-    assert len(rows) == 6 * 20
+    assert len(rows) == 8 * 20
     assert rows[0] == "low,0,10000,14.1"
     assert rows[-1].startswith("harm_lna,19,11000000000,")
 
@@ -346,6 +353,12 @@ def test_set_external_gain_sends_ext_gain(db, command):
     tinysa, fake = connected_tinysa({command: echo_only})
     tinysa.set_external_gain(db)
     assert fake.written[-1] == command
+
+
+def test_ext_gain_0_matches_the_captured_reply():
+    tinysa, fake = connected_tinysa(CAL_REPLIES)
+    tinysa.set_external_gain(0)
+    assert fake.written[-1] == b"ext_gain 0\r"
 
 
 @pytest.mark.parametrize("db", [100.5, -101, float("nan"), "0"])

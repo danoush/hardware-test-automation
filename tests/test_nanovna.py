@@ -339,7 +339,8 @@ CALIBRATION_COMMANDS = [
     b"data 4\r",
     b"data 5\r",
     b"data 6\r",
-    b"edelay\r",
+    b"edelay s11\r",
+    b"edelay s21\r",
     b"s21offset\r",
     b"power\r",
     b"bandwidth\r",
@@ -381,7 +382,8 @@ def test_calibration_reads_the_captured_slot_2():
     assert db(cal.terms["directivity"][0]) == pytest.approx(-46.35, abs=0.01)
     assert db(cal.terms["transmission_tracking"][-1]) == pytest.approx(4.34, abs=0.01)
     assert db(cal.terms["isolation"][-1]) == pytest.approx(-57.76, abs=0.01)
-    assert cal.edelay_ps == 0.0
+    assert cal.edelay_s11_ps == 0.0
+    assert cal.edelay_s21_ps == 0.0
     assert cal.s21offset_db == 0.0
     assert cal.power == 255
     assert cal.if_bandwidth_hz == 1000
@@ -419,24 +421,34 @@ def test_the_fingerprint_follows_the_values_not_the_text(
     assert (fingerprint == SLOT2_FINGERPRINT) is same_fingerprint
 
 
+ZERO = b"0.000000000"
+
+
 @pytest.mark.parametrize(
-    "edelay, s21offset, expected_problems",
+    "edelay_s11, edelay_s21, s21offset, expected_problems",
     [
-        (b"0.000000000", b"0.000000000", []),
-        (b"10.000000000", b"0.000000000", ["electrical delay is 10 ps"]),
-        (b"0.000000000", b"-0.500000000", ["S21 offset is -0.5 dB"]),
+        (ZERO, ZERO, ZERO, []),
+        (b"10.000000000", ZERO, ZERO, ["S11 electrical delay is 10 ps"]),
+        (ZERO, b"-35.500000000", ZERO, ["S21 electrical delay is -35.5 ps"]),
+        (ZERO, ZERO, b"-0.500000000", ["S21 offset is -0.5 dB"]),
         (
             b"-2.500000000",
+            b"7.000000000",
             b"1.250000000",
-            ["electrical delay is -2.5 ps", "S21 offset is 1.25 dB"],
+            [
+                "S11 electrical delay is -2.5 ps",
+                "S21 electrical delay is 7 ps",
+                "S21 offset is 1.25 dB",
+            ],
         ),
     ],
 )
 def test_setting_problems_name_each_setting_that_would_shift_the_data(
-    edelay, s21offset, expected_problems
+    edelay_s11, edelay_s21, s21offset, expected_problems
 ):
-    replies = with_reply(SLOT2_REPLIES, "edelay", b"0.000000000", edelay)
-    replies = with_reply(replies, "s21offset", b"0.000000000", s21offset)
+    replies = with_reply(SLOT2_REPLIES, "edelay s11", ZERO, edelay_s11)
+    replies = with_reply(replies, "edelay s21", ZERO, edelay_s21)
+    replies = with_reply(replies, "s21offset", ZERO, s21offset)
     problems = connected_vna(replies)[0].calibration().setting_problems()
     assert len(problems) == len(expected_problems)
     for problem, expected in zip(problems, expected_problems, strict=True):
@@ -455,7 +467,8 @@ def test_metadata_records_the_fingerprint_and_settings(power_line, expected):
     cal = connected_vna(replies)[0].calibration()
     assert cal.metadata() == {
         "cal_fingerprint": SLOT2_FINGERPRINT,  # power and bandwidth aren't in it
-        "edelay_ps": "0",
+        "edelay_s11_ps": "0",
+        "edelay_s21_ps": "0",
         "s21offset_db": "0",
         "power": expected,
         "if_bandwidth_hz": "4000",
@@ -498,7 +511,7 @@ def test_to_text_keeps_every_value_exactly():
         ("data 6", b"-0.000001964 -0.000014741", b"nan 0.0", "NaN or infinite"),
         ("frequencies", b"\r\n9049500\r\n", b"\r\n9049500.5\r\n", "whole number of Hz"),
         ("frequencies", b"\r\n9049500\r\n", b"\r\n18049000\r\n", "strictly ascending"),
-        ("edelay", b"0.000000000", b"off", "not a number"),
+        ("edelay s21", b"0.000000000", b"off", "not a number"),
         ("power", b"power: 255", b"auto", "one line starting 'power: '"),
         ("power", b"power: 255", b"power: high", "isn't a whole number"),
         (
@@ -521,7 +534,8 @@ def test_the_record_refuses_terms_that_dont_fit_the_frequencies():
     terms = {name: np.zeros(3, dtype=complex) for name in ERROR_TERMS}
     settings = dict(
         status="load isoln Es Er Et cal'ed",
-        edelay_ps=0.0,
+        edelay_s11_ps=0.0,
+        edelay_s21_ps=0.0,
         s21offset_db=0.0,
         power=255,
         if_bandwidth_hz=1000,

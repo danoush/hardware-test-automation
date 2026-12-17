@@ -8,7 +8,9 @@ NanoVNA's factory calibration sets the same six flags as ours).
 
 The numbers are hashed as little-endian 64-bit floats rather than as the
 instrument's text, so spacing or number formatting can't change a
-fingerprint; only the values can.
+fingerprint; only the values can. One edge: -0.0 and 0.0 hash differently,
+because a float keeps its sign. The tinySA prints "-0.0" for a correction just
+below zero, so that sign is real information.
 """
 
 import hashlib

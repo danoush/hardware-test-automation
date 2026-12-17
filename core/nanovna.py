@@ -18,15 +18,17 @@ Calibration replies, captured Dec 15 with slots 0 and 2 recalled:
 - "data 2" to "data 6" print the loaded calibration's five error terms (see
   ERROR_TERMS), one "real imaginary" line per point. Load match, port 2's own
   reflection, isn't among them, which is why the NanoVNA can't correct it.
-- "edelay" and "s21offset" print one number, "0.000000000". "power" and
-  "threshold" print a usage line, then "power: 255" (automatic) and
-  "current: 300000110". "bandwidth" prints "bandwidth 3 (1000Hz)".
+- "edelay s11", "edelay s21" and "s21offset" each print one number,
+  "0.000000000". "power" and "threshold" print a usage line, then
+  "power: 255" (automatic) and "current: 300000110". "bandwidth" prints
+  "bandwidth 3 (1000Hz)".
 
 From the firmware source (DiSlord's NanoVNA-D, main.c, checked Dec 15, 2026):
-"edelay" prints picoseconds and "s21offset" prints dB. The current source keeps
-separate S11 and S21 delays, and "edelay" alone prints S11's; whether 1.2.50
-does too is unverified. Electrical delay only rotates the phase, so it can't
-change |S21| in dB; the S21 offset shifts it directly.
+"edelay" prints picoseconds and "s21offset" prints dB. The source keeps separate
+S11 and S21 delays ("edelay" alone prints S11's), and so does 1.2.50: on Dec 15
+"edelay s21" printed a value, where a firmware without channels would have set
+the delay and printed nothing. Electrical delay only rotates the phase, so it
+can't change |S21| in dB; the S21 offset shifts it directly.
 """
 
 import io
@@ -200,7 +202,8 @@ class NanoVNACalibration:
         frequency_hz: the sweep's points ("frequencies"). Right after "recall"
             they're the ones saved with the slot, where it was calibrated.
         terms: {name in ERROR_TERMS: complex array, one value per frequency}.
-        edelay_ps: electrical delay ("edelay"), in picoseconds.
+        edelay_s11_ps: S11's electrical delay ("edelay s11"), in picoseconds.
+        edelay_s21_ps: S21's electrical delay ("edelay s21"), in picoseconds.
         s21offset_db: an offset added to S21 ("s21offset"), in dB.
         power: output drive level, 0 to 3, or AUTO_POWER ("power").
         if_bandwidth_hz: IF bandwidth ("bandwidth"): narrower is quieter but slower.
@@ -211,7 +214,8 @@ class NanoVNACalibration:
     status: str
     frequency_hz: np.ndarray
     terms: dict[str, np.ndarray]
-    edelay_ps: float
+    edelay_s11_ps: float
+    edelay_s21_ps: float
     s21offset_db: float
     power: int
     if_bandwidth_hz: int
@@ -242,23 +246,22 @@ class NanoVNACalibration:
             One sentence per problem; an empty list means none.
         """
         problems = []
-        if self.edelay_ps != 0:
-            problems.append(
-                f"the electrical delay is {self.edelay_ps:g} ps, not 0 "
-                "(send 'edelay 0')"
-            )
+        delays_ps = (("S11", self.edelay_s11_ps), ("S21", self.edelay_s21_ps))
+        for channel, delay_ps in delays_ps:
+            if delay_ps != 0:
+                problems.append(
+                    f"the {channel} electrical delay is {delay_ps:g} ps, not 0"
+                )
         if self.s21offset_db != 0:
-            problems.append(
-                f"the S21 offset is {self.s21offset_db:g} dB, not 0 "
-                "(send 's21offset 0')"
-            )
+            problems.append(f"the S21 offset is {self.s21offset_db:g} dB, not 0")
         return problems
 
     def metadata(self) -> dict[str, str]:
         """Short facts to save with every sweep."""
         return {
             "cal_fingerprint": self.fingerprint,
-            "edelay_ps": f"{self.edelay_ps:g}",
+            "edelay_s11_ps": f"{self.edelay_s11_ps:g}",
+            "edelay_s21_ps": f"{self.edelay_s21_ps:g}",
             "s21offset_db": f"{self.s21offset_db:g}",
             "power": "auto" if self.power == AUTO_POWER else str(self.power),
             "if_bandwidth_hz": str(self.if_bandwidth_hz),
@@ -351,8 +354,9 @@ class NanoVNA(VNA):
     def calibration(self) -> NanoVNACalibration:
         """Read the loaded calibration and the settings that shape every sweep.
 
-        Sends "cal", "frequencies", "data 2" to "data 6", "edelay", "s21offset",
-        "power", "bandwidth" and "threshold". None of them changes anything.
+        Sends "cal", "frequencies", "data 2" to "data 6", "edelay s11",
+        "edelay s21", "s21offset", "power", "bandwidth" and "threshold". None of
+        them changes anything.
 
         Raises:
             ValueError: if a reply doesn't have the format captured from our
@@ -371,7 +375,8 @@ class NanoVNA(VNA):
             status=status,
             frequency_hz=frequency_hz,
             terms=terms,
-            edelay_ps=_parse_number(self._query("edelay"), "edelay"),
+            edelay_s11_ps=_parse_number(self._query("edelay s11"), "edelay s11"),
+            edelay_s21_ps=_parse_number(self._query("edelay s21"), "edelay s21"),
             s21offset_db=_parse_number(self._query("s21offset"), "s21offset"),
             power=_whole_number_after(self._query("power"), "power: ", "power"),
             if_bandwidth_hz=_parse_bandwidth(self._query("bandwidth")),

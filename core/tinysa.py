@@ -27,13 +27,15 @@ Calibration replies, captured Dec 15 after a level calibration from the
 screen (CONFIG > LEVEL CAL):
 - "leveloffset" prints one "leveloffset <name> <dB>" line per offset (22).
 - "correction <table>" prints "index frequency value", then 20 rows of
-  "correction <table> <index> <Hz> <dB>". Every table reads 0.0 dB at 30 MHz,
-  the internal reference's frequency. With no table named, "correction" prints
-  only a usage line listing the tables (and "off" and "on").
+  "correction <table> <index> <Hz> <dB>". Every table but the two direct ones
+  reads 0.0 dB at 30 MHz, the internal reference's frequency; the direct tables
+  run from 140 MHz to 1.13 GHz and read about 0 dB from 900 MHz to 1 GHz. With
+  no table named, "correction" prints only a usage line listing the tables (and
+  "off" and "on").
 - "freq_corr" prints the reference oscillator's correction, "0 ppb".
 - "ext_gain" with no value prints only "usage: ext_gain -100.0..+100.0", even
   though tinysa.org says it shows the current value. It can't be read back, so
-  the bench script sets it on every run.
+  the bench script sets it on every run. "ext_gain 0" prints nothing.
 """
 
 from dataclasses import dataclass
@@ -54,9 +56,20 @@ SCAN_OUTMASK = 3  # bit 0: frequency, bit 1: measured level
 # by a real fraction of a step. Anything beyond this fraction of a step means
 # the tinySA scanned something other than what was asked (a clamped range).
 GRID_TOLERANCE = 0.05
-# The correction tables captured Dec 15. The usage line also lists direct,
-# direct_lna and four output tables; they aren't captured yet, so they aren't read.
-CORRECTION_TABLES = ("low", "lna", "ultra", "ultra_lna", "harm", "harm_lna")
+# Every input correction table, in the order the usage line lists them (all
+# captured Dec 15). The usage line also lists four output tables (out,
+# out_direct, out_adf, out_ultra), for the tinySA's signal-generator mode, which
+# these scripts don't use, so they aren't read.
+CORRECTION_TABLES = (
+    "low",
+    "lna",
+    "ultra",
+    "ultra_lna",
+    "direct",
+    "direct_lna",
+    "harm",
+    "harm_lna",
+)
 CORRECTION_POINTS = 20
 EXT_GAIN_RANGE_DB = (-100.0, 100.0)  # from "ext_gain"'s usage line
 
@@ -367,8 +380,8 @@ class TinySA(SpectrumAnalyzer):
 
         Raises:
             ValueError: if it prints anything, such as a usage message.
-                "attenuate" and "rbw" printed nothing on Dec 14; "ext_gain <dB>"
-                isn't captured yet, so its first bench run confirms it.
+                "attenuate" and "rbw" printed nothing on Dec 14, "ext_gain 0"
+                on Dec 15.
         """
         reply = self._shell.query(command)
         if reply:

@@ -41,6 +41,7 @@ def test_fingerprint_depends_on_values_not_on_how_they_were_typed():
         (("a", np.array([1.0])), (np.array([1.0]), "a")),  # order matters
         ((np.array([0.003043160]),), (np.array([0.003043161]),)),  # last digit
         ((np.array([1.0, 2.0]),), (np.array([1.0, 2.0, 0.0]),)),  # an extra point
+        ((np.array([-0.0]),), (np.array([0.0]),)),  # the tinySA prints "-0.0"
     ],
 )
 def test_any_change_gives_a_different_fingerprint(parts_a, parts_b):
