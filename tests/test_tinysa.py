@@ -19,8 +19,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from serial_fakes import FakeSerial, factory_for, replies_from_capture
+from serial_fakes import (
+    FakeSerial,
+    LateFakeSerial,
+    factory_for,
+    replies_from_capture,
+)
 
+from core.serial_shell import SyncError
 from core.tinysa import (
     CORRECTION_TABLES,
     MAX_POINTS,
@@ -108,6 +114,57 @@ def test_scan_resumes_even_when_the_reply_is_bad():
     )
     with pytest.raises(ValueError, match="Expected 101 rows, got 100"):
         tinysa.scan(1150e6, 1600e6, 101)
+    assert fake.written[-1] == RESUME
+
+
+def stalled_tinysa(late_part):
+    """A TinySA whose scan stalls like the 5th harmonic's on Dec 16: the
+    first 95 rows come at once, then nothing until the shell has timed out."""
+    early_rows = "\n".join(SCAN_LINES[:95]) + "\n"
+    fake = LateFakeSerial(
+        {
+            WAKE: WAKE_REPLY,
+            b"info\r": INFO_REPLY,
+            SCAN_COMMAND: scan_reply(early_rows)[: -len(b"ch> ")],
+            RESUME: RESUME_REPLY,
+        },
+        slow_command=SCAN_COMMAND,
+        late_part=late_part,
+    )
+    tinysa = TinySA("COM_TEST", serial_factory=factory_for(fake))
+    tinysa.connect()
+    return tinysa, fake
+
+
+def test_a_late_scan_is_waited_out_before_resume_and_the_timeout_is_reported():
+    late_rows = "\n".join(SCAN_LINES[95:]) + "\n"  # the last 6 rows
+    tinysa, fake = stalled_tinysa(late_rows.replace("\n", "\r\n").encode() + b"ch> ")
+    with pytest.raises(TimeoutError) as stop:
+        tinysa.scan(1150e6, 1600e6, 101)
+    assert stop.value.__notes__ == [
+        "The scan finished late: 6 more lines arrived after the timeout."
+    ]
+    assert fake.written[-2:] == [SCAN_COMMAND, RESUME]  # resumed once in step
+
+
+def test_a_scan_that_never_finishes_is_reported_without_resume():
+    tinysa, fake = stalled_tinysa(b"")
+    with pytest.raises(TimeoutError, match="No prompt within 30.0 s") as stop:
+        tinysa.scan(1150e6, 1600e6, 101)
+    (note,) = stop.value.__notes__
+    assert note.startswith("'resume' wasn't sent or failed: Still no prompt")
+    assert fake.written[-1] == SCAN_COMMAND
+
+
+def test_a_failed_resume_is_noted_on_the_scans_own_error():
+    # Made up: the scan's reply is out of step, and so is resume's
+    tinysa, fake = connected_tinysa(
+        {SCAN_COMMAND: b"info\r\nch> ", RESUME: b"bogus\r\nch> "}
+    )
+    with pytest.raises(SyncError, match="Reply to 'scan") as stop:
+        tinysa.scan(1150e6, 1600e6, 101)
+    (note,) = stop.value.__notes__
+    assert note.startswith("'resume' wasn't sent or failed: Reply to 'resume'")
     assert fake.written[-1] == RESUME
 
 

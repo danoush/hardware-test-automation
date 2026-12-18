@@ -17,8 +17,9 @@ made inside the analyzer (see analytics/harmonics.py).
 
 Before measuring, the script sets the external gain (--ext-gain-db, default
 0), which the tinySA can't report, and reads the calibration. Every scan
-records the calibration's fingerprint, and the first run with a new
-calibration saves its tables to data/calibrations/tinysa_<fingerprint>.csv.
+records the calibration's fingerprint and how long the scan took, and the
+first run with a new calibration saves its tables to
+data/calibrations/tinysa_<fingerprint>.csv.
 """
 
 import argparse
@@ -26,6 +27,7 @@ import csv
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
+from time import perf_counter
 
 from analytics.harmonics import (
     attenuation_verdict,
@@ -40,6 +42,9 @@ from core.tinysa import EXT_GAIN_RANGE_DB, MAX_ATTENUATION_DB, TinySA
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ATTEN_STEP_DB = 10
+# A scan this slow gets a note on screen. Dec 14 to 16, 14 scans took about
+# 6 s in all; one stalled scan on Dec 16 took over 30 s.
+SLOW_SCAN_S = 5.0
 
 
 def main(
@@ -157,7 +162,14 @@ def main(
                 center_hz = harmonic * fundamental_hz
                 start_hz = round(center_hz - span_hz / 2)
                 stop_hz = round(center_hz + span_hz / 2)
+                scan_started = perf_counter()
                 scan = analyzer.scan(start_hz, stop_hz, args.points)
+                scan_seconds = perf_counter() - scan_started
+                if scan_seconds > SLOW_SCAN_S:
+                    print(
+                        f"Note: harmonic {harmonic} at {atten_db} dB took "
+                        f"{scan_seconds:.1f} s"
+                    )
                 metadata = {
                     "label": args.label,
                     "time": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -172,6 +184,7 @@ def main(
                     "rbw_khz": str(args.rbw_khz),
                     "lna": f"{args.lna} (set by hand on the screen)",
                     "ext_gain_db": f"{args.ext_gain_db:g}",
+                    "scan_seconds": f"{scan_seconds:.2f}",
                     **calibration.metadata(),
                 }
                 save_scan(

@@ -2,13 +2,13 @@
 
 The tinySA replies below are real bytes captured from our tinySA Ultra+ ZS406
 on Dec 11, 2026; the NanoVNA's empty-command reply comes from
-tests/test_nanovna.py. The out-of-step and no-prompt replies are made up to
-exercise the error paths.
+tests/test_nanovna.py. The out-of-step, no-prompt and slow replies are made up
+to exercise the error paths.
 """
 
 import pytest
 import serial
-from serial_fakes import FakeSerial, factory_for
+from serial_fakes import FakeSerial, LateFakeSerial, factory_for
 
 from core.serial_shell import SerialShell, SyncError, UnknownCommandError
 
@@ -95,3 +95,49 @@ def test_query_before_open_raises_and_close_is_safe_twice():
         shell.query("version")
     shell.close()
     shell.close()
+
+
+def slow_version_shell(late_part):
+    """A shell whose "version" reply is slow: its last line and the prompt
+    arrive only after the shell has given up waiting (made up)."""
+    fake = LateFakeSerial(
+        {
+            b"\r": TINYSA_WAKE_REPLY,
+            b"version\r": b"version\r\ntinySA4_v1.4-217-gc5dd31f\r\n",
+            b"info\r": b"info\r\ntinySA ULTRA+ ZS406\r\nch> ",
+        },
+        slow_command=b"version\r",
+        late_part=late_part,
+    )
+    shell = SerialShell("COM_TEST", timeout_s=1.0, serial_factory=factory_for(fake))
+    shell.open()
+    with pytest.raises(TimeoutError):
+        shell.query("version")
+    return shell
+
+
+def test_wait_for_prompt_reads_a_slow_commands_late_output():
+    shell = slow_version_shell(b"HW Version:V0.4.6 \r\nch> ")
+    assert shell.wait_for_prompt() == "HW Version:V0.4.6 \r\n"
+    assert shell.query("info") == ["tinySA ULTRA+ ZS406"]  # back in step
+
+
+def test_without_waiting_the_late_output_lands_in_the_next_reply():
+    # What happened on Dec 16: the next command read the slow one's leftovers.
+    shell = slow_version_shell(b"HW Version:V0.4.6 \r\nch> ")
+    with pytest.raises(SyncError, match="Reply to 'info' is out of step"):
+        shell.query("info")
+
+
+def test_wait_for_prompt_times_out_if_nothing_more_arrives():
+    shell = slow_version_shell(b"")
+    with pytest.raises(TimeoutError, match="Still no prompt on COM_TEST"):
+        shell.wait_for_prompt()
+
+
+def test_wait_for_prompt_before_open_raises():
+    shell = SerialShell(
+        "COM_TEST", timeout_s=1.0, serial_factory=factory_for(FakeSerial({}))
+    )
+    with pytest.raises(ConnectionError):
+        shell.wait_for_prompt()

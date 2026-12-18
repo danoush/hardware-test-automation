@@ -96,6 +96,32 @@ class SerialShell:
             raise UnknownCommandError(f"{self.port} doesn't know the command {name!r}")
         return lines
 
+    def wait_for_prompt(self) -> str:
+        """Read and discard whatever is still arriving, up to the next prompt.
+
+        For a command that timed out but may still be running: once its own
+        prompt has arrived, the next command's reply can't pick up its late
+        output, so the shell is in step again.
+
+        Returns:
+            The discarded text, without the prompt.
+
+        Raises:
+            ConnectionError: if the port isn't open or the serial link fails.
+            TimeoutError: if no prompt arrives within the timeout.
+        """
+        if not self.is_open:
+            raise ConnectionError(f"{self.port} isn't open.")
+        try:
+            raw = self._serial.read_until(PROMPT)
+        except serial.SerialException as err:
+            raise ConnectionError(f"Serial error on {self.port}: {err}") from err
+        if not raw.endswith(PROMPT):
+            raise TimeoutError(
+                f"Still no prompt on {self.port} after another {self.timeout_s} s"
+            )
+        return raw[: -len(PROMPT)].decode("ascii", errors="replace")
+
     def _exchange(self, command: str) -> list[str]:
         """Send `command` plus "\\r", read through the prompt, and return the
         output lines without the echo and the prompt."""

@@ -237,3 +237,31 @@ def test_ext_gain_db_is_sent_and_recorded(tmp_path):
     )
     assert fake.external_gains == [-10.0]
     assert load_scan(run_folder / "h1_att10db.csv")[1]["ext_gain_db"] == "-10"
+
+
+def test_each_scan_records_its_duration_and_a_slow_one_is_noted(
+    tmp_path, capsys, monkeypatch
+):
+    clock = iter(range(0, 600, 6))  # every reading 6 s after the one before
+    monkeypatch.setattr("scripts.bench_tinysa.perf_counter", lambda: next(clock))
+    fake = FakeAnalyzer({1: -11.9, 2: -47.5}, fundamental_hz=200e6)
+    run_folder = run(
+        ["slow", "COM_TEST", "200", "--lna", "off", "--harmonics", "2"],
+        fake,
+        tmp_path,
+    )
+    assert load_scan(run_folder / "h2_att10db.csv")[1]["scan_seconds"] == "6.00"
+    assert "Note: harmonic 2 at 10 dB took 6.0 s" in capsys.readouterr().out
+
+
+def test_a_quick_scan_gets_no_note(tmp_path, capsys, monkeypatch):
+    clock = iter(range(0, 600, 1))  # 1 s per scan, under SLOW_SCAN_S
+    monkeypatch.setattr("scripts.bench_tinysa.perf_counter", lambda: next(clock))
+    fake = FakeAnalyzer({1: -11.9}, fundamental_hz=200e6)
+    run_folder = run(
+        ["quick", "COM_TEST", "200", "--lna", "off", "--harmonics", "1"],
+        fake,
+        tmp_path,
+    )
+    assert load_scan(run_folder / "h1_att10db.csv")[1]["scan_seconds"] == "1.00"
+    assert "Note:" not in capsys.readouterr().out

@@ -350,13 +350,16 @@ class TinySA(SpectrumAnalyzer):
     def scan(self, start_hz: float, stop_hz: float, points: int) -> SpectrumScan:
         """Scan now with "scan START STOP POINTS 3" and return the result.
 
-        Frequencies are sent as whole numbers of Hz. "resume" is always sent
-        afterwards, even if the scan fails, so the screen keeps sweeping.
+        Frequencies are sent as whole numbers of Hz. "resume" is sent
+        afterwards, even if the scan fails, so the screen keeps sweeping. If
+        the scan fails, its own error is the one raised; a failed "resume" is
+        added to it as a note.
 
         Raises:
             ValueError: if start_hz <= 0, stop_hz <= start_hz, or points isn't
                 between 2 and MAX_POINTS (checked before sending anything), or
                 if the reply fails parse_scan's checks.
+            TimeoutError: if the scan's prompt doesn't arrive in time.
         """
         start_hz = int(start_hz)
         stop_hz = int(stop_hz)
@@ -371,9 +374,31 @@ class TinySA(SpectrumAnalyzer):
             lines = self._shell.query(
                 f"scan {start_hz} {stop_hz} {points} {SCAN_OUTMASK}"
             )
-        finally:
-            self._shell.query("resume")
+        except BaseException as err:
+            self._resume_after(err)
+            raise
+        self._shell.query("resume")
         return parse_scan(lines, start_hz, stop_hz, points)
+
+    def _resume_after(self, err: BaseException) -> None:
+        """Send "resume" after a failed scan without hiding why it failed.
+
+        On Dec 16 a scan that normally takes under half a second was still
+        sending rows when the 30 s timeout ran out, and its last rows arrived
+        as the reply to "resume", so a SyncError replaced the timeout. After a
+        timeout, then, wait for the scan's own prompt before resuming.
+        Anything that goes wrong here becomes a note on `err`, not a new error.
+        """
+        try:
+            if isinstance(err, TimeoutError):
+                late = self._shell.wait_for_prompt()
+                err.add_note(
+                    f"The scan finished late: {len(late.splitlines())} more lines "
+                    "arrived after the timeout."
+                )
+            self._shell.query("resume")
+        except (OSError, ValueError) as resume_err:
+            err.add_note(f"'resume' wasn't sent or failed: {resume_err}")
 
     def _set(self, command: str) -> None:
         """Send a settings command that should print nothing.

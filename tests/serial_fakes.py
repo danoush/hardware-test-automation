@@ -47,6 +47,41 @@ class FakeSerial:
         self.is_open = False
 
 
+class LateFakeSerial(FakeSerial):
+    """A FakeSerial with one slow command, like the tinySA's stalled scan on
+    Dec 16. Its reply comes in two parts: the first right away, without the
+    prompt, so the shell times out; the rest (normally ending in the prompt)
+    on the next read or write, as if the command finished late. On a write,
+    the late part comes before the new command's reply, because the
+    instrument finishes the slow command first.
+    """
+
+    def __init__(self, replies, slow_command, late_part):
+        super().__init__(replies)
+        self.slow_command = slow_command  # the bytes written, e.g. b"scan ...\r"
+        self.late_part = late_part  # what arrives late; b"" if it never finishes
+        self._reads_since_slow = None  # None until the slow command is sent
+
+    def _deliver_late_part_if_due(self):
+        if self._reads_since_slow:  # at least one read has come back short
+            self._unread += self.late_part
+            self._reads_since_slow = None
+
+    def write(self, data):
+        self._deliver_late_part_if_due()
+        written = super().write(data)
+        if data == self.slow_command:
+            self._reads_since_slow = 0
+        return written
+
+    def read_until(self, expected=b"\n", size=None):
+        self._deliver_late_part_if_due()
+        data = super().read_until(expected, size)
+        if self._reads_since_slow is not None:
+            self._reads_since_slow += 1
+        return data
+
+
 def factory_for(fake):
     """A serial_factory that hands back `fake`, whatever arguments it gets."""
     return lambda *args, **kwargs: fake
