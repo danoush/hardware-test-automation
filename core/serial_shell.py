@@ -10,6 +10,10 @@ ZS406, firmware tinySA4_v1.4-217, Dec 11, 2026):
 - An empty command gets just a fresh prompt from the NanoVNA, and "(null)?"
   plus a prompt from the tinySA. Either way, the prompt shows the shell is
   listening.
+- The echo comes back one character at a time, as each one arrives, and the
+  "\r" ends it with "\r\n" (tinySA firmware source, VNAShell_readLine in
+  main.c, checked Dec 17). So when a reply stops early, the echo shows how much
+  of the command reached the instrument: the timeout messages say what arrived.
 
 Both instruments print the same prompt, so the prompt alone can't tell them
 apart. Each driver checks the instrument's identity after opening the port.
@@ -117,8 +121,11 @@ class SerialShell:
         except serial.SerialException as err:
             raise ConnectionError(f"Serial error on {self.port}: {err}") from err
         if not raw.endswith(PROMPT):
+            lines = raw.count(b"\r\n")
+            arrived = f"{_more_lines(lines)} arrived" if raw else "nothing more arrived"
             raise TimeoutError(
                 f"Still no prompt on {self.port} after another {self.timeout_s} s"
+                f" ({arrived})"
             )
         return raw[: -len(PROMPT)].decode("ascii", errors="replace")
 
@@ -136,7 +143,8 @@ class SerialShell:
 
         if not raw.endswith(PROMPT):
             raise TimeoutError(
-                f"No prompt within {self.timeout_s} s after {command!r} on {self.port}"
+                f"No prompt within {self.timeout_s} s after {command!r} on "
+                f"{self.port}: {what_arrived(raw, command)}"
             )
         try:
             text = raw[: -len(PROMPT)].decode("ascii")
@@ -149,3 +157,32 @@ class SerialShell:
         if lines[0] != command or lines[-1] != "":
             raise SyncError(f"Reply to {command!r} is out of step: {text[:60]!r}")
         return [line.rstrip() for line in lines[1:-1]]
+
+
+def what_arrived(raw: bytes, command: str) -> str:
+    """Describe a reply to `command` that stopped before its prompt.
+
+    No echo at all means the command never reached the shell, or nothing got
+    back; a full echo followed by a stop means the instrument got the command
+    and the reply stalled partway.
+    """
+    if not raw:
+        return "nothing arrived, not even the echo"
+    text = raw.decode("ascii", errors="replace")
+    pieces = text.split("\r\n")
+    if len(pieces) == 1:  # not even one complete line
+        if text == command:
+            return "the echo arrived without its line end"
+        if command.startswith(text):
+            return f"only part of the echo arrived ({text!r})"
+        return f"{len(raw)} bytes arrived, but no echo: {text[:40]!r}"
+    if pieces[0] != command:
+        return f"{len(raw)} bytes arrived, starting {text[:40]!r}"
+    more = len(pieces) - 2  # complete lines after the echo
+    unfinished = " and part of another" if pieces[-1] else ""
+    return f"the echo and {_more_lines(more)}{unfinished} arrived"
+
+
+def _more_lines(count: int) -> str:
+    """ "1 more line", "2 more lines" and so on."""
+    return f"{count} more line" if count == 1 else f"{count} more lines"

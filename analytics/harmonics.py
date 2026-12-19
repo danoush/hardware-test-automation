@@ -11,6 +11,14 @@ itself. The tinySA corrects its displayed levels for the attenuator, so:
 Real lines measured on Dec 9 moved at most 2.7 dB relative to the
 fundamental (with the RBW also changing), so the default threshold of 5 dB
 sits between real scatter and the 10 dB an analyzer-made line moves.
+
+Nothing in that list moves a reading by more than about +10 dB or -20 dB, so a
+bigger move means one of the two scans is wrong. On Dec 17 the 10 dB scan of
+the 4th harmonic missed the line entirely (-108.8 dBm at 800 MHz, and its floor
+read about 4 dB low), while the 20 dB scan three seconds later showed it at
+-43.8 dBm, as in the four runs before. Comparing only at the first scan's
+strongest point, a noise point, the check had called it "near floor";
+scans_disagree() catches it.
 """
 
 from dataclasses import dataclass
@@ -64,6 +72,67 @@ def level_at(scan: SpectrumScan, frequency_hz: float) -> float:
     """
     index = int(np.argmin(np.abs(scan.frequency_hz - frequency_hz)))
     return float(scan.level_dbm[index])
+
+
+def scans_disagree(
+    base: SpectrumScan,
+    repeat: SpectrumScan,
+    fundamental_shift_db: float,
+    *,
+    max_rise_db: float = 15.0,
+    max_drop_db: float = 25.0,
+    min_margin_db: float = 10.0,
+) -> str | None:
+    """Say why a scan and its repeat with more attenuation can't both be right.
+
+    Moves are relative to the fundamental's. Two points are checked:
+    - the repeat's strongest point, if it clears the repeat's floor by
+      min_margin_db: if `base` reads it more than max_rise_db lower, `base`
+      missed a line that the repeat shows even with more attenuation;
+    - the strongest point of `base`, if it clears the floor of `base` by
+      min_margin_db: if the repeat reads it more than max_drop_db lower, the
+      line fell further than any analyzer-made product does.
+    A reading at the floor can only overstate the level there, so a measured
+    move beyond these limits means the true move is beyond them too.
+
+    Args:
+        base: The scan with less attenuation.
+        repeat: The same window with more attenuation.
+        fundamental_shift_db: How far the fundamental moved between the two
+            attenuations. Pass 0 to check the fundamental itself.
+        max_rise_db: A spur from the analyzer's own oscillators rises about
+            10 dB; the default adds 5 dB for scatter.
+        max_drop_db: A 3rd-order product drops about 20 dB; the default adds 5.
+        min_margin_db: How far a point must stand above its scan's floor to
+            count as a line.
+
+    Returns:
+        None if both scans could be right; otherwise what doesn't fit.
+    """
+    peak = find_peak(repeat)
+    if peak.margin_db >= min_margin_db:
+        move_db = (
+            peak.level_dbm - level_at(base, peak.frequency_hz) - fundamental_shift_db
+        )
+        if move_db > max_rise_db:
+            return (
+                f"the scan with more attenuation shows a line at "
+                f"{peak.frequency_hz / 1e6:.3f} MHz ({peak.level_dbm:.2f} dBm) that "
+                f"the other reads {move_db:.1f} dB lower, and more attenuation "
+                "can't reveal a line"
+            )
+    peak = find_peak(base)
+    if peak.margin_db >= min_margin_db:
+        move_db = (
+            level_at(repeat, peak.frequency_hz) - peak.level_dbm - fundamental_shift_db
+        )
+        if move_db < -max_drop_db:
+            return (
+                f"the line at {peak.frequency_hz / 1e6:.3f} MHz "
+                f"({peak.level_dbm:.2f} dBm) reads {-move_db:.1f} dB lower with "
+                "more attenuation, further than any analyzer-made product drops"
+            )
+    return None
 
 
 def attenuation_verdict(

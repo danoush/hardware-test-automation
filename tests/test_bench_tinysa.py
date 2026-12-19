@@ -39,13 +39,24 @@ class FakeAnalyzer(SpectrumAnalyzer):
         moves_db: {harmonic: dB} added to that line once the attenuation is
             raised, to imitate a line made inside the analyzer.
         fail_on_scan: Raise RuntimeError on this scan (1 = the first).
+        missing_lines: {(attenuation in dB, harmonic)} scans that miss their
+            line and return only the floor, like the 4th harmonic's 10 dB scan
+            on Dec 17.
     """
 
-    def __init__(self, line_dbm, fundamental_hz, moves_db=None, fail_on_scan=None):
+    def __init__(
+        self,
+        line_dbm,
+        fundamental_hz,
+        moves_db=None,
+        fail_on_scan=None,
+        missing_lines=(),
+    ):
         self.line_dbm = line_dbm
         self.fundamental_hz = fundamental_hz
         self.moves_db = moves_db or {}
         self.fail_on_scan = fail_on_scan
+        self.missing_lines = set(missing_lines)
         self.attenuations = []  # every set_attenuation() value, in order
         self.external_gains = []  # every set_external_gain() value, in order
         self.scan_count = 0
@@ -82,7 +93,8 @@ class FakeAnalyzer(SpectrumAnalyzer):
         line = self.line_dbm[harmonic]
         if len(self.attenuations) > 1:  # after the attenuation was raised
             line += self.moves_db.get(harmonic, 0.0)
-        level[points // 2] = line
+        if (self.attenuations[-1], harmonic) not in self.missing_lines:
+            level[points // 2] = line
         return SpectrumScan(frequency_hz=frequency_hz, level_dbm=level)
 
 
@@ -265,3 +277,44 @@ def test_a_quick_scan_gets_no_note(tmp_path, capsys, monkeypatch):
     )
     assert load_scan(run_folder / "h1_att10db.csv")[1]["scan_seconds"] == "1.00"
     assert "Note:" not in capsys.readouterr().out
+
+
+ATTEN_CHECK_ARGS = ["vna_cw600", "COM_TEST", "200", "--lna", "off", "--atten-check"]
+
+
+def test_a_line_missing_from_the_first_scan_is_reported_not_called_noise(
+    tmp_path, capsys
+):
+    fake = FakeAnalyzer(
+        {1: -11.4, 2: -45.1, 3: -21.0, 4: -44.6},
+        fundamental_hz=200e6,
+        missing_lines={(10, 4)},  # Dec 17: the 10 dB scan missed the 4th
+    )
+    run_folder = run([*ATTEN_CHECK_ARGS, "--harmonics", "4"], fake, tmp_path)
+    rows = list(csv.DictReader((run_folder / "summary.csv").open(encoding="utf-8")))
+    assert [row["verdict"] for row in rows] == [
+        "reference",
+        "real",
+        "real",
+        "scans disagree",
+    ]
+    assert [row["note"] == "" for row in rows] == [True, True, True, False]
+    assert "can't reveal a line" in rows[3]["note"]
+    out = capsys.readouterr().out
+    assert "Harmonic 4: the scan with more attenuation shows a line" in out
+    assert "re-run before using this harmonic" in out
+
+
+def test_without_a_trustworthy_fundamental_no_harmonic_gets_a_verdict(tmp_path):
+    fake = FakeAnalyzer(
+        {1: -11.4, 2: -45.1, 3: -21.0},
+        fundamental_hz=200e6,
+        missing_lines={(20, 1)},  # the fundamental vanishes from its repeat
+    )
+    run_folder = run([*ATTEN_CHECK_ARGS, "--harmonics", "3"], fake, tmp_path)
+    rows = list(csv.DictReader((run_folder / "summary.csv").open(encoding="utf-8")))
+    assert [row["verdict"] for row in rows] == [
+        "scans disagree",
+        "no reference",
+        "no reference",
+    ]

@@ -39,6 +39,7 @@ screen (CONFIG > LEVEL CAL):
 """
 
 from dataclasses import dataclass
+from time import perf_counter
 
 import numpy as np
 import serial
@@ -383,18 +384,22 @@ class TinySA(SpectrumAnalyzer):
     def _resume_after(self, err: BaseException) -> None:
         """Send "resume" after a failed scan without hiding why it failed.
 
-        On Dec 16 a scan that normally takes under half a second was still
-        sending rows when the 30 s timeout ran out, and its last rows arrived
-        as the reply to "resume", so a SyncError replaced the timeout. After a
-        timeout, then, wait for the scan's own prompt before resuming.
-        Anything that goes wrong here becomes a note on `err`, not a new error.
+        On Dec 16 a scan that normally takes under half a second had sent all
+        but its last three rows when the 30 s timeout ran out, and those rows
+        arrived as the reply to "resume", so a SyncError replaced the timeout.
+        The firmware prints a scan's rows only after measuring every point
+        (cmd_scan in main.c), so the measurement had finished: the reply
+        itself stalled. After a timeout, then, wait for the scan's own prompt
+        before resuming, and note how late it was. Anything that goes wrong
+        here becomes a note on `err`, not a new error.
         """
         try:
             if isinstance(err, TimeoutError):
+                started = perf_counter()
                 late = self._shell.wait_for_prompt()
                 err.add_note(
-                    f"The scan finished late: {len(late.splitlines())} more lines "
-                    "arrived after the timeout."
+                    f"The scan finished {perf_counter() - started:.1f} s after the "
+                    f"timeout: {len(late.splitlines())} more lines arrived late."
                 )
             self._shell.query("resume")
         except (OSError, ValueError) as resume_err:

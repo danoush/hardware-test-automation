@@ -10,7 +10,12 @@ import pytest
 import serial
 from serial_fakes import FakeSerial, LateFakeSerial, factory_for
 
-from core.serial_shell import SerialShell, SyncError, UnknownCommandError
+from core.serial_shell import (
+    SerialShell,
+    SyncError,
+    UnknownCommandError,
+    what_arrived,
+)
 
 TINYSA_WAKE_REPLY = b"\r\n(null)?\r\nch> "  # tinySA, empty command
 NANOVNA_WAKE_REPLY = b"\r\nch> "  # NanoVNA, empty command
@@ -55,10 +60,42 @@ def test_reply_that_echoes_a_different_command_raises_sync_error():
         shell.query("version")
 
 
-def test_missing_prompt_raises_timeout():
+def test_missing_prompt_raises_timeout_saying_what_arrived():
     shell, _ = open_shell({b"version\r": b"version\r\ntinySA4_v1.4-217"})
-    with pytest.raises(TimeoutError):
+    with pytest.raises(TimeoutError) as stop:
         shell.query("version")
+    assert str(stop.value) == (
+        "No prompt within 1.0 s after 'version' on COM_TEST: "
+        "the echo and 0 more lines and part of another arrived"
+    )
+
+
+# Cut-off replies to "correction ultra"; the full lines are from the Dec 15
+# capture (tests/fixtures/tinysa_calibration.txt), the cut-offs are made up.
+@pytest.mark.parametrize(
+    "raw, description",
+    [
+        (b"", "nothing arrived, not even the echo"),
+        (b"corr", "only part of the echo arrived ('corr')"),
+        (b"correction ultra", "the echo arrived without its line end"),
+        (b"correction ultra\r\n", "the echo and 0 more lines arrived"),
+        (
+            b"correction ultra\r\nindex frequency value\r\n",
+            "the echo and 1 more line arrived",
+        ),
+        (
+            (
+                b"correction ultra\r\nindex frequency value\r\n"
+                b"correction ultra 0 30000000 0.0\r\ncorrection ultra 1 7"
+            ),
+            "the echo and 2 more lines and part of another arrived",
+        ),
+        (b"ch", "2 bytes arrived, but no echo: 'ch'"),
+        (b"info\r\n", "6 bytes arrived, starting 'info\\r\\n'"),
+    ],
+)
+def test_what_arrived_describes_a_cut_off_reply(raw, description):
+    assert what_arrived(raw, "correction ultra") == description
 
 
 @pytest.mark.parametrize("command", ["", "version\rinfo", "info\n"])
@@ -129,10 +166,20 @@ def test_without_waiting_the_late_output_lands_in_the_next_reply():
         shell.query("info")
 
 
-def test_wait_for_prompt_times_out_if_nothing_more_arrives():
-    shell = slow_version_shell(b"")
-    with pytest.raises(TimeoutError, match="Still no prompt on COM_TEST"):
+@pytest.mark.parametrize(
+    "late_part, arrived",
+    [
+        (b"", "nothing more arrived"),
+        (b"HW Version:V0.4.6 \r\n", "1 more line arrived"),  # still no prompt
+    ],
+)
+def test_wait_for_prompt_times_out_saying_what_arrived(late_part, arrived):
+    shell = slow_version_shell(late_part)
+    with pytest.raises(TimeoutError) as stop:
         shell.wait_for_prompt()
+    assert str(stop.value) == (
+        f"Still no prompt on COM_TEST after another 1.0 s ({arrived})"
+    )
 
 
 def test_wait_for_prompt_before_open_raises():

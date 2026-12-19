@@ -117,42 +117,58 @@ def test_scan_resumes_even_when_the_reply_is_bad():
     assert fake.written[-1] == RESUME
 
 
-def stalled_tinysa(late_part):
-    """A TinySA whose scan stalls like the 5th harmonic's on Dec 16: the
-    first 95 rows come at once, then nothing until the shell has timed out."""
-    early_rows = "\n".join(SCAN_LINES[:95]) + "\n"
+def stalled_tinysa(early_rows, finishes=True):
+    """A TinySA whose scan stalls (made-up timing): the echo and the first
+    `early_rows` rows come at once, then nothing until the shell has timed
+    out; then the rest and the prompt, unless `finishes` is False. On Dec 16
+    all but the last three rows came early; a slow measurement would send no
+    rows early, since the firmware prints them only after measuring."""
+    early = scan_reply("".join(line + "\n" for line in SCAN_LINES[:early_rows]))
+    rest = "".join(line + "\r\n" for line in SCAN_LINES[early_rows:])
+    late = rest.encode("ascii") + b"ch> " if finishes else b""
     fake = LateFakeSerial(
         {
             WAKE: WAKE_REPLY,
             b"info\r": INFO_REPLY,
-            SCAN_COMMAND: scan_reply(early_rows)[: -len(b"ch> ")],
+            SCAN_COMMAND: early[: -len(b"ch> ")],
             RESUME: RESUME_REPLY,
         },
         slow_command=SCAN_COMMAND,
-        late_part=late_part,
+        late_part=late,
     )
     tinysa = TinySA("COM_TEST", serial_factory=factory_for(fake))
     tinysa.connect()
     return tinysa, fake
 
 
-def test_a_late_scan_is_waited_out_before_resume_and_the_timeout_is_reported():
-    late_rows = "\n".join(SCAN_LINES[95:]) + "\n"  # the last 6 rows
-    tinysa, fake = stalled_tinysa(late_rows.replace("\n", "\r\n").encode() + b"ch> ")
+@pytest.mark.parametrize("early_rows", [0, 95])
+def test_a_late_scan_is_waited_out_before_resume_and_the_timeout_is_reported(
+    early_rows, monkeypatch
+):
+    ticks = iter([100.0, 112.3])  # the late prompt comes 12.3 s after the timeout
+    monkeypatch.setattr("core.tinysa.perf_counter", lambda: next(ticks))
+    tinysa, fake = stalled_tinysa(early_rows)
     with pytest.raises(TimeoutError) as stop:
         tinysa.scan(1150e6, 1600e6, 101)
     assert stop.value.__notes__ == [
-        "The scan finished late: 6 more lines arrived after the timeout."
+        (
+            "The scan finished 12.3 s after the timeout: "
+            f"{101 - early_rows} more lines arrived late."
+        )
     ]
     assert fake.written[-2:] == [SCAN_COMMAND, RESUME]  # resumed once in step
 
 
 def test_a_scan_that_never_finishes_is_reported_without_resume():
-    tinysa, fake = stalled_tinysa(b"")
-    with pytest.raises(TimeoutError, match="No prompt within 30.0 s") as stop:
+    tinysa, fake = stalled_tinysa(95, finishes=False)
+    with pytest.raises(TimeoutError) as stop:
         tinysa.scan(1150e6, 1600e6, 101)
+    assert str(stop.value).endswith(": the echo and 95 more lines arrived")
     (note,) = stop.value.__notes__
-    assert note.startswith("'resume' wasn't sent or failed: Still no prompt")
+    assert note == (
+        "'resume' wasn't sent or failed: Still no prompt on COM_TEST after "
+        "another 30.0 s (nothing more arrived)"
+    )
     assert fake.written[-1] == SCAN_COMMAND
 
 

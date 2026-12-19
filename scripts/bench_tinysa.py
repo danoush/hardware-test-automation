@@ -34,6 +34,7 @@ from analytics.harmonics import (
     find_peak,
     level_at,
     noise_floor_dbm,
+    scans_disagree,
 )
 from core.calibration import save_calibration
 from core.scan_file import save_scan
@@ -204,7 +205,8 @@ def analyze(
     attenuations: list[int],
     harmonic_count: int,
 ) -> list[dict]:
-    """One row per harmonic: peak, dBc and, with a second attenuation, the verdict."""
+    """One row per harmonic: peak, dBc and, with a second attenuation, the
+    verdict, plus a note when that harmonic's two scans can't both be right."""
     base_db = attenuations[0]
     peaks = {n: find_peak(scans[(base_db, n)]) for n in range(1, harmonic_count + 1)}
     fundamental = peaks[1]
@@ -229,16 +231,31 @@ def analyze(
             level = level_at(repeat, peak.frequency_hz)
             shifts_db[n] = level - peak.level_dbm
             margins_db[n] = level - noise_floor_dbm(repeat)
+        # Every other line is judged against the fundamental, so check its
+        # two scans first.
+        fundamental_problem = scans_disagree(
+            scans[(base_db, 1)], scans[(high_db, 1)], 0.0
+        )
         for row in rows:
             n = row["harmonic"]
             row["relative_shift_db"] = shifts_db[n] - shifts_db[1]
             row["repeat_margin_db"] = margins_db[n]
+            problem = None
             if n == 1:
+                problem = fundamental_problem
                 row["verdict"] = "reference"
+            elif fundamental_problem:
+                row["verdict"] = "no reference"
             else:
+                problem = scans_disagree(
+                    scans[(base_db, n)], scans[(high_db, n)], shifts_db[1]
+                )
                 row["verdict"] = attenuation_verdict(
                     shifts_db[n], shifts_db[1], margins_db[n]
                 )
+            if problem:
+                row["verdict"] = "scans disagree"
+            row["note"] = problem or ""
     return rows
 
 
@@ -267,6 +284,12 @@ def print_report(
                 f"{row['harmonic']:3d} {row['relative_shift_db']:+8.2f}"
                 f" {row['repeat_margin_db']:15.1f}  {row['verdict']}"
             )
+        for row in rows:
+            if row["note"]:
+                print(
+                    f"\nHarmonic {row['harmonic']}: {row['note']}. One of its two "
+                    "scans is wrong; re-run before using this harmonic."
+                )
 
 
 def write_summary(path: Path, rows: list[dict]) -> None:
