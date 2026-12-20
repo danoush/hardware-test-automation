@@ -2,6 +2,10 @@
 
 Usage: python scripts/bench_nanovna.py <label> <slot> [part]
 
+Each sweep's file records how it was made: the slot, the calibration's
+fingerprint and settings, the code version and, with a part, the limits it
+was graded against. The sweep is saved even if grading fails.
+
 main() takes the analyzer and the repo folder as arguments, so
 tests/test_bench_nanovna.py can run it against replies captured from ours.
 """
@@ -18,6 +22,7 @@ from analytics.grading import grade_attenuation
 from analytics.limits import attenuator_limits, load_limits
 from core.calibration import save_calibration
 from core.nanovna import NanoVNA, missing_cal_flags
+from core.provenance import code_version, config_fingerprint
 from core.sweep_file import save_sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +53,7 @@ def main(
     slot = args.slot
     part = args.part  # None when no part is given
 
+    config = None
     limits = None
 
     if part is not None:
@@ -105,25 +111,39 @@ def main(
                 "cal_status": cal_status,
                 "firmware_version": firmware_version,
                 "time": measurement_time.isoformat(timespec="seconds"),
+                "code_version": code_version(REPO_ROOT),
                 **calibration.metadata(),
             }
-            if limits is not None:
-                nominal_db = limits.nominal_db
-                tolerance_db = limits.tolerance_db
-                grade = grade_attenuation(
-                    result, nominal_db, tolerance_db, limits.band_hz
-                )
-                grade_outcome = "PASS" if grade.passed else "FAIL"
-                metadata.update({"part": part, "result": grade_outcome})
-
             output_path = (
                 repo_root
                 / "data"
                 / measurement_time.strftime("%Y-%m-%d")
                 / f"{label}_{measurement_time.strftime('%H%M%S')}.csv"
             )
-            save_sweep(output_path, result, metadata)
-            print(f"Saved sweep to {output_path}")
+            try:
+                if limits is not None:
+                    nominal_db = limits.nominal_db
+                    tolerance_db = limits.tolerance_db
+                    low_hz, high_hz = limits.band_hz
+                    metadata.update(
+                        {
+                            "part": part,
+                            "limits_fingerprint": config_fingerprint(config),
+                            "nominal_db": f"{nominal_db:g}",
+                            "tolerance_db": f"{tolerance_db:g}",
+                            "band_hz": f"{low_hz:.0f} to {high_hz:.0f}",
+                        }
+                    )
+                    grade = grade_attenuation(
+                        result, nominal_db, tolerance_db, limits.band_hz
+                    )
+                    grade_outcome = "PASS" if grade.passed else "FAIL"
+                    metadata["result"] = grade_outcome
+            finally:
+                # The raw sweep is saved even if grading fails; the grading
+                # error still stops the script, after this.
+                save_sweep(output_path, result, metadata)
+                print(f"Saved sweep to {output_path}")
             cal_path = (
                 repo_root
                 / "data"

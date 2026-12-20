@@ -266,6 +266,21 @@ def test_each_scan_records_its_duration_and_a_slow_one_is_noted(
     assert "Note: harmonic 2 at 10 dB took 6.0 s" in capsys.readouterr().out
 
 
+def test_each_scan_records_the_code_version(tmp_path, monkeypatch):
+    version = "13c8930 with uncommitted changes"  # made up
+    monkeypatch.setattr("scripts.bench_tinysa.code_version", lambda root: version)
+    fake = FakeAnalyzer({1: -11.9, 2: -47.5}, fundamental_hz=200e6)
+    run_folder = run(
+        ["versioned", "COM_TEST", "200", "--lna", "off", "--harmonics", "2"],
+        fake,
+        tmp_path,
+    )
+    scan_files = sorted(run_folder.glob("h*_att*db.csv"))
+    assert len(scan_files) == 2
+    for path in scan_files:
+        assert load_scan(path)[1]["code_version"] == version
+
+
 def test_a_quick_scan_gets_no_note(tmp_path, capsys, monkeypatch):
     clock = iter(range(0, 600, 1))  # 1 s per scan, under SLOW_SCAN_S
     monkeypatch.setattr("scripts.bench_tinysa.perf_counter", lambda: next(clock))

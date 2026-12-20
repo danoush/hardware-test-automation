@@ -17,8 +17,8 @@ made inside the analyzer (see analytics/harmonics.py).
 
 Before measuring, the script sets the external gain (--ext-gain-db, default
 0), which the tinySA can't report, and reads the calibration. Every scan
-records the calibration's fingerprint and how long the scan took, and the
-first run with a new calibration saves its tables to
+records the calibration's fingerprint, the code version and how long the scan
+took, and the first run with a new calibration saves its tables to
 data/calibrations/tinysa_<fingerprint>.csv.
 """
 
@@ -37,6 +37,7 @@ from analytics.harmonics import (
     scans_disagree,
 )
 from core.calibration import save_calibration
+from core.provenance import code_version
 from core.scan_file import save_scan
 from core.spectrum_analyzer import SpectrumAnalyzer, SpectrumScan
 from core.tinysa import EXT_GAIN_RANGE_DB, MAX_ATTENUATION_DB, TinySA
@@ -143,6 +144,7 @@ def main(
     # Measure. Each scan is saved as soon as it arrives.
     # (attenuation_db, harmonic) -> scan
     scans: dict[tuple[int, int], SpectrumScan] = {}
+    version = code_version(REPO_ROOT)
     with open_analyzer(args.port) as analyzer:
         instrument = analyzer.identify()
         print(instrument)
@@ -186,6 +188,7 @@ def main(
                     "lna": f"{args.lna} (set by hand on the screen)",
                     "ext_gain_db": f"{args.ext_gain_db:g}",
                     "scan_seconds": f"{scan_seconds:.2f}",
+                    "code_version": version,
                     **calibration.metadata(),
                 }
                 save_scan(

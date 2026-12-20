@@ -12,7 +12,9 @@ import numpy as np
 import pytest
 from serial_fakes import FakeSerial, factory_for, replies_from_capture
 
+from analytics.limits import attenuator_limits, load_limits
 from core.nanovna import NanoVNA
+from core.provenance import config_fingerprint
 from core.sweep_file import load_sweep
 from scripts.bench_nanovna import main
 
@@ -115,6 +117,43 @@ def test_without_a_part_it_saves_the_sweep_ungraded(tmp_path):
     (sweep_file,) = tmp_path.glob("data/20*/open_ports_*.csv")
     metadata = load_sweep(sweep_file)[1]
     assert "result" not in metadata and "part" not in metadata
+    assert "limits_fingerprint" not in metadata
+    assert "code_version" in metadata
+
+
+def test_a_graded_sweep_records_the_code_and_the_limits(tmp_path, monkeypatch):
+    monkeypatch.setattr("scripts.bench_nanovna.code_version", lambda root: "13c8930")
+    run(["thru_check", "2", "thru"], nanovna_replies(SLOT2, 2), tmp_path)
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert metadata["code_version"] == "13c8930"
+    config = load_limits()
+    assert metadata["limits_fingerprint"] == config_fingerprint(config)
+    # The numbers read back as the limits the sweep was graded against.
+    limits = attenuator_limits(config, "thru")
+    assert float(metadata["nominal_db"]) == limits.nominal_db
+    assert float(metadata["tolerance_db"]) == limits.tolerance_db
+    band_hz = tuple(float(edge) for edge in metadata["band_hz"].split(" to "))
+    assert band_hz == limits.band_hz
+
+
+def test_a_grading_error_still_saves_the_sweep(tmp_path, monkeypatch):
+    def broken_grading(*args):
+        raise ValueError("grading failed (simulated)")
+
+    monkeypatch.setattr("scripts.bench_nanovna.grade_attenuation", broken_grading)
+    fake = FakeSerial(nanovna_replies(SLOT2, 2))
+    with pytest.raises(ValueError, match="simulated"):
+        main(
+            ["thru_check", "2", "thru"],
+            open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+            repo_root=tmp_path,
+        )
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    sweep, metadata = load_sweep(sweep_file)
+    assert len(sweep.frequency_hz) == 101
+    assert metadata["part"] == "thru" and "result" not in metadata
+    assert fake.written[-1] == RESUME  # and the analyzer was still resumed
 
 
 ZERO = b"0.000000000"
