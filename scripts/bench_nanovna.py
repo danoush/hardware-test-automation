@@ -1,12 +1,19 @@
 """Run a NanoVNA sweep and save its raw data and measurement metadata.
 
-Usage: python scripts/bench_nanovna.py <label> <slot> [part]
+Usage: python scripts/bench_nanovna.py <label> <slot> [part] [--port COM6]
 
 The part, if given, can be an attenuator (e.g. thru) or a filter (e.g.
 vlf120) from config/limits.toml. Each sweep's file records how it was made:
 the slot, the calibration's fingerprint and settings, the code version and,
 with a part, the limits it was graded against. The sweep is saved even if
 grading fails.
+
+The recalled slot must hold the calibration config/calibrations.toml expects
+for it, or nothing is measured: the status flags can't tell calibrations apart.
+On a slot with a new or changed calibration, only the verification part (the
+thru) is measured, to vet it; if it passes, the script prints the entry to add.
+The port defaults to COM3, and the driver refuses anything there that isn't a
+NanoVNA-H (the tinySA gets COM3 when it's plugged in first).
 
 main() takes the analyzer and the repo folder as arguments, so
 tests/test_bench_nanovna.py can run it against replies captured from ours.
@@ -23,7 +30,11 @@ import numpy as np
 
 from analytics.grading import grade_part
 from analytics.limits import AttenuatorLimits, FilterLimits, load_limits, part_limits
-from core.calibration import save_calibration
+from core.calibration import (
+    CalibrationConfig,
+    load_calibration_config,
+    save_calibration,
+)
 from core.nanovna import NanoVNA, missing_cal_flags
 from core.provenance import code_version, config_fingerprint
 from core.sweep_file import save_sweep
@@ -44,6 +55,63 @@ def limits_metadata(limits: AttenuatorLimits | FilterLimits) -> dict[str, str]:
         else:
             metadata[field.name] = f"{value:g}"
     return metadata
+
+
+def calibration_check(
+    slot: int, fingerprint: str, part: str | None, cal_config: CalibrationConfig
+) -> str:
+    """Decide whether the calibration in `slot` may be used to measure `part`.
+
+    Returns:
+        What the sweep's file records as cal_check: "expected" when the
+        fingerprint matches the slot's entry in config/calibrations.toml;
+        "new" (the slot has no entry) or "changed" (it holds something else)
+        when `part` is the verification part, which may be measured to vet
+        the calibration.
+
+    Raises:
+        SystemExit: for any other part, or no part, on a calibration that
+            isn't the slot's expected one. Nothing has been measured yet.
+    """
+    expected = cal_config.slots.get(slot)
+    if expected is not None and fingerprint == expected.fingerprint:
+        return "expected"
+    if expected is None:
+        status = "new"
+        problem = f"slot {slot} has no entry in config/calibrations.toml"
+    else:
+        status = "changed"
+        problem = (
+            f"config/calibrations.toml expects {expected.fingerprint} ({expected.note})"
+        )
+    verify = cal_config.verification_part
+    if part == verify:
+        return status
+    raise SystemExit(
+        f"Refusing to measure: slot {slot} holds calibration {fingerprint}, but "
+        f"{problem}. If you recalibrated it, check the {verify} first: "
+        f"python scripts/bench_nanovna.py {verify}_check {slot} {verify}"
+    )
+
+
+def vetting_advice(
+    slot: int, fingerprint: str, cal_check: str, part: str, passed: bool
+) -> str:
+    """What to do after the verification part was measured on a new or
+    changed calibration: record it if the part passed, recalibrate if not."""
+    if not passed:
+        return (
+            f"The {part} failed on slot {slot}'s {cal_check} calibration: "
+            "recalibrate the slot, then check it again."
+        )
+    replacing = f", in place of slot {slot}'s entry" if cal_check == "changed" else ""
+    return (
+        f"The {part} passed on slot {slot}'s {cal_check} calibration. To measure "
+        f"other parts on it, put this in config/calibrations.toml{replacing}:\n\n"
+        f"[nanovna.slots.{slot}]\n"
+        f'fingerprint = "{fingerprint}"\n'
+        'note = "what it is: where the reference plane is, the band, the date"'
+    )
 
 
 def main(
@@ -67,6 +135,12 @@ def main(
         default=None,
         help="Optional part from config/limits.toml (e.g., thru or vlf120)",
     )
+    parser.add_argument(
+        "--port",
+        default="COM3",
+        help="Serial port (default COM3; with the tinySA plugged in first, "
+        "the NanoVNA gets another number)",
+    )
     args = parser.parse_args(argv)
     label = args.label
     slot = args.slot
@@ -75,11 +149,13 @@ def main(
     config = None
     limits = None
 
+    # Config problems stop the run here, before the port opens.
+    cal_config = load_calibration_config()
     if part is not None:
         config = load_limits()
         limits = part_limits(config, part)
 
-    with open_vna("COM3") as vna:
+    with open_vna(args.port) as vna:
         try:
             recall_reply = vna._query(f"recall {slot}")
             if recall_reply:
@@ -117,6 +193,17 @@ def main(
                     "land on its calibrated points"
                 )
             print(f"Calibration fingerprint: {calibration.fingerprint}")
+            cal_check = calibration_check(
+                slot, calibration.fingerprint, part, cal_config
+            )
+            if cal_check == "expected":
+                note = cal_config.slots[slot].note
+                print(f"Slot {slot} holds its expected calibration: {note}")
+            else:
+                print(
+                    f"Slot {slot}'s calibration is {cal_check}: measuring the "
+                    f"{part} to vet it"
+                )
 
             start = perf_counter()
             result = vna.measure(START_HZ, STOP_HZ, POINTS)
@@ -132,6 +219,7 @@ def main(
                 "time": measurement_time.isoformat(timespec="seconds"),
                 "code_version": code_version(REPO_ROOT),
                 **calibration.metadata(),
+                "cal_check": cal_check,
             }
             output_path = (
                 repo_root
@@ -202,6 +290,13 @@ def main(
                 for name, value in limits_metadata(limits).items():
                     print(f"  {name}: {value}")
                 print(f"{grade_outcome}: {grade.summary()}")
+            if cal_check != "expected":
+                print(
+                    "\n"
+                    + vetting_advice(
+                        slot, calibration.fingerprint, cal_check, part, grade.passed
+                    )
+                )
         finally:
             vna._query("resume")
 

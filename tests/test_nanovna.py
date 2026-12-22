@@ -1,7 +1,9 @@
 """Tests for core/nanovna.py.
 
 The fixture and the canned replies below are real output from our NanoVNA-H
-(firmware 1.2.50), captured with nothing connected to either port.
+(firmware 1.2.50), captured with nothing connected to either port. The shell
+replies ("info", "version", an unknown command) come from tests/fixtures/
+nanovna_shell.txt, captured Dec 14, and the tinySA's "info" from our tinySA.
 The calibration fixtures (Dec 15) hold the replies with slots 2 and 0
 recalled; the error terms are stored in the analyzer, so they don't depend on
 what was connected.
@@ -24,13 +26,22 @@ from core.nanovna import (
     missing_cal_flags,
     parse_scan,
 )
+from core.serial_shell import UnknownCommandError
 from core.vna import SweepResult
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCAN_TEXT = (FIXTURES / "scan_11pt_ports_open.txt").read_text(encoding="utf-8")
 
+SHELL = replies_from_capture(FIXTURES / "nanovna_shell.txt")
 WAKE = b"\r"  # an empty command
-WAKE_REPLY = b"\r\nch> "  # the shell just prints a fresh prompt
+WAKE_REPLY = SHELL[WAKE]  # the shell just prints a fresh prompt
+INFO = b"info\r"
+INFO_REPLY = SHELL[INFO]  # starts "Board: NanoVNA-H"
+HANDSHAKE = [WAKE, INFO]  # what connect() sends, in order
+# Our tinySA's real "info" (tests/test_tinysa.py): same prompt, another device.
+TINYSA_INFO_REPLY = (
+    b"info\r\ntinySA ULTRA+ ZS406\r\n2019-2024 Copyright @Erik Kaashoek\r\nch> "
+)
 SCAN_COMMAND = b"scan 50000 900000000 11 0b111\r"
 SCAN_REPLY = (
     b"scan 50000 900000000 11 0b111\r\n"  # the echo
@@ -84,7 +95,7 @@ class FakeSerial:
 
 def connected_vna(replies):
     """A NanoVNA wired to a FakeSerial, already connected."""
-    fake = FakeSerial({WAKE: WAKE_REPLY, **replies})
+    fake = FakeSerial({WAKE: WAKE_REPLY, INFO: INFO_REPLY, **replies})
     vna = NanoVNA("COM_TEST", serial_factory=lambda *args, **kwargs: fake)
     vna.connect()
     return vna, fake
@@ -146,7 +157,7 @@ def test_parse_scan_rejects_empty_output():
 def test_connect_opens_port_with_a_timeout_and_wakes_the_shell():
     # Without a timeout, a missing prompt would hang the program forever.
     calls = []
-    fake = FakeSerial({WAKE: WAKE_REPLY})
+    fake = FakeSerial({WAKE: WAKE_REPLY, INFO: INFO_REPLY})
 
     def factory(*args, **kwargs):
         calls.append((args, kwargs))
@@ -158,7 +169,8 @@ def test_connect_opens_port_with_a_timeout_and_wakes_the_shell():
     args, kwargs = calls[0]
     assert (args[0] if args else kwargs.get("port")) == "COM_TEST"
     assert kwargs.get("timeout") == 2.5
-    assert fake.written == [WAKE]
+    assert fake.written == HANDSHAKE
+    assert vna.board == "Board: NanoVNA-H"
 
 
 def test_connect_raises_connection_error_when_port_wont_open():
@@ -224,7 +236,7 @@ def test_measure_rejects_bad_arguments_before_sending_anything(
     vna, fake = connected_vna({})
     with pytest.raises(ValueError):
         vna.measure(start_hz, stop_hz, points)
-    assert fake.written == [WAKE]  # nothing sent after the connect handshake
+    assert fake.written == HANDSHAKE  # nothing sent after the connect handshake
 
 
 def test_measure_requires_connection():
@@ -253,7 +265,7 @@ def test_measure_after_close_raises_connection_error():
 
 
 def test_with_block_closes_port_even_after_an_error():
-    fake = FakeSerial({WAKE: WAKE_REPLY})
+    fake = FakeSerial({WAKE: WAKE_REPLY, INFO: INFO_REPLY})
     vna = NanoVNA("COM_TEST", serial_factory=lambda *args, **kwargs: fake)
     with pytest.raises(ValueError), vna:
         vna.measure(900e6, 50e3, 11)  # bad arguments raise inside the block
@@ -269,7 +281,9 @@ def test_measure_rejects_corrupted_bytes():
     # Silently dropping the bad byte would turn 1.001013517 into 1.01013517.
     corrupted = SCAN_REPLY.replace(b"1.001013517", b"1.0\xff1013517", 1)
     vna, fake = connected_vna({SCAN_COMMAND: corrupted})
-    with pytest.raises(ValueError):  # UnicodeDecodeError is a kind of ValueError
+    # The shared shell reads a reply with non-text bytes as garbled on the
+    # link: a SyncError, raised before any number is parsed.
+    with pytest.raises(SyncError, match="Non-text bytes"):
         vna.measure(50e3, 900e6, 11)
 
 
@@ -368,7 +382,7 @@ def test_calibration_reads_the_captured_slot_2():
     vna, fake = connected_vna(SLOT2_REPLIES)
     cal = vna.calibration()
 
-    assert fake.written == [WAKE, *CALIBRATION_COMMANDS]  # only reads, in this order
+    assert fake.written == [*HANDSHAKE, *CALIBRATION_COMMANDS]  # only reads, in order
     assert cal.status == "load isoln Es Er Et cal'ed"
     assert len(cal.frequency_hz) == 101
     assert cal.frequency_hz[:2].tolist() == [50000.0, 9049500.0]
@@ -555,3 +569,46 @@ def test_calibration_requires_a_connection():
     vna = NanoVNA("COM_TEST", serial_factory=lambda *args, **kwargs: FakeSerial({}))
     with pytest.raises(ConnectionError):
         vna.calibration()
+
+
+# ---------- identity: the tinySA answers the same prompt ----------
+
+
+@pytest.mark.parametrize(
+    "info_reply, first_line",
+    [
+        (TINYSA_INFO_REPLY, "tinySA ULTRA+ ZS406"),  # real, from our tinySA
+        (b"info\r\nch> ", "nothing"),  # made up: "info" prints nothing
+        (b"info\r\nBoard: NanoVNA-F V2\r\nch> ", "Board: NanoVNA-F V2"),  # made up
+    ],
+)
+def test_connect_refuses_any_device_that_isnt_a_nanovna_h(info_reply, first_line):
+    # On a shared COM number the tinySA can sit where the NanoVNA should. It
+    # must never get "recall" or "scan": only the wake-up and "info".
+    fake = FakeSerial({WAKE: WAKE_REPLY, INFO: info_reply})
+    vna = NanoVNA("COM3", serial_factory=lambda *args, **kwargs: fake)
+    with pytest.raises(ConnectionError) as error:
+        vna.connect()
+    assert str(error.value) == (
+        f"COM3 isn't a NanoVNA-H: 'info' starts with {first_line!r}"
+    )
+    assert fake.written == HANDSHAKE
+    assert fake.is_open is False
+    assert vna.board is None
+
+
+def test_connect_closes_the_port_when_info_never_finishes():
+    # The reply to "info" stops before the prompt: the port mustn't stay locked.
+    fake = FakeSerial({WAKE: WAKE_REPLY, INFO: b"info\r\nBoard: NanoVNA-H\r\n"})
+    vna = NanoVNA("COM3", serial_factory=lambda *args, **kwargs: fake)
+    with pytest.raises(TimeoutError):
+        vna.connect()
+    assert fake.is_open is False
+
+
+def test_an_unknown_command_raises_instead_of_returning_its_reply():
+    # Real reply: our NanoVNA answers "bogus?". Returned as text, it would
+    # pass for a value; the shell turns it into an error.
+    vna, fake = connected_vna({b"bogus\r": SHELL[b"bogus\r"]})
+    with pytest.raises(UnknownCommandError, match="'bogus'"):
+        vna._query("bogus")

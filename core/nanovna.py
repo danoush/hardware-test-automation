@@ -1,9 +1,16 @@
 """Driver for a NanoVNA-H over its USB serial shell.
 
-Protocol facts, verified on our unit (NanoVNA-H, firmware 1.2.50, Nov 2026):
+The shell is the "ch> " one the tinySA shares (core/serial_shell.py: echo
+check, unknown-command and timeout errors). Protocol facts, verified on our
+unit (NanoVNA-H, firmware 1.2.50, Nov 2026):
 - Commands end with a carriage return ("\\r"). The shell prompt is "ch> ".
 - The shell echoes each command back on its own line before the output.
 - Output lines end with "\\r\\n".
+- An empty command gets just a fresh prompt; an unknown one gets "bogus?".
+- "info" starts with the board, "Board: NanoVNA-H" (captured Dec 14; the
+  tinySA's starts "tinySA ULTRA+ ZS406"). The two share a USB vendor and
+  product ID and serial number, so Windows can give either one COM3, and
+  connect() checks "info" before sending anything else.
 - "scan START STOP POINTS 0b111" sweeps immediately and prints one line per
   point: "frequency_hz s11_real s11_imag s21_real s21_imag".
 - "version" prints the firmware version, e.g. "1.2.50".
@@ -39,15 +46,13 @@ import numpy as np
 import serial
 
 from core.calibration import fingerprint_of
+from core.serial_shell import SerialShell
+from core.serial_shell import SyncError as SyncError  # re-exported for callers
 from core.vna import VNA, SweepResult
 
-PROMPT = b"ch> "
+BOARD_PREFIX = "Board: NanoVNA-H"  # the first line of "info"
 MAX_POINTS = 101
 SCAN_OUTMASK = "0b111"  # bit 0: frequency, bit 1: S11, bit 2: S21
-
-
-class SyncError(ConnectionError):
-    """Raised when the driver and device lose synchronization."""
 
 
 def parse_scan(text: str, expected_points: int) -> SweepResult:
@@ -305,47 +310,47 @@ class NanoVNA(VNA):
         """
         self.port = port
         self.timeout_s = timeout_s
-        self._serial_factory = serial_factory
-        self._serial = None  # the open port, set by connect()
+        self._shell = SerialShell(port, timeout_s, serial_factory)
+        self.board = None  # the first line of "info", set by connect()
 
     def connect(self) -> None:
-        """Open the port and confirm that a NanoVNA shell answers.
+        """Open the port and refuse anything that isn't a NanoVNA-H.
 
-        Open the port with
-            self._serial_factory(self.port, baudrate=115200, timeout=self.timeout_s)
-        then send an empty command (self._query("")) and wait for the prompt.
+        Sends an empty command (the shell must answer with its prompt), then
+        "info", which must start with "Board: NanoVNA-H". Nothing else is sent
+        before that check, so a tinySA on this port only ever sees "info".
 
         Raises:
-            ConnectionError: if the port can't be opened, or no prompt comes
-                back. If the port opened but the prompt never came, close it
-                before raising so it isn't left locked.
+            ConnectionError: if the port can't be opened, no prompt comes back,
+                or "info" names another device.
+            TimeoutError: if the reply to "info" never finishes.
+            Either way the port is closed again before raising, so it isn't
+            left locked.
         """
+        self._shell.open()
         try:
-            self._serial = self._serial_factory(
-                self.port, baudrate=115200, timeout=self.timeout_s
-            )
-        except serial.SerialException as err:
+            info = self._shell.query("info")
+        except Exception:
+            self._shell.close()
+            raise
+        if not info or not info[0].startswith(BOARD_PREFIX):
+            self._shell.close()
+            first_line = info[0] if info else "nothing"
             raise ConnectionError(
-                f"Failed to open serial port {self.port}: {err}"
-            ) from err
-        try:
-            self._query("")
-        except (TimeoutError, ConnectionError) as err:
-            self.close()
-            raise ConnectionError(f"No NanoVNA answered on {self.port}: {err}") from err
+                f"{self.port} isn't a NanoVNA-H: 'info' starts with {first_line!r}"
+            )
+        self.board = info[0]
 
     def close(self) -> None:
         """Close the port if it's open, and forget it.
 
         Safe to call twice, or without ever calling connect().
         """
-        if self._serial and self._serial.is_open:
+        if self._shell.is_open:
             print(f"Port {self.port} is open, closing it now")
-            self._serial.close()
         else:
             print(f"Port {self.port} is already closed, nothing to do")
-
-        self._serial = None
+        self._shell.close()
 
     def identify(self) -> str:
         """Return the firmware version reported by the "version" command."""
@@ -417,49 +422,16 @@ class NanoVNA(VNA):
     def _query(self, command: str) -> str:
         """Send one shell command and return its output.
 
-        Clear any stale input, send the command followed by "\\r", and read
-        until the prompt arrives.
-
         Returns:
             The lines between the echoed command and the prompt, joined with
             "\\n" (no echo line, no prompt, no trailing newline). For
             "version" that's "1.2.50".
 
         Raises:
-            ConnectionError: if not connected.
+            ConnectionError: if not connected, or the serial link fails.
+            SyncError: if the reply doesn't start with the echoed command, or
+                holds bytes that aren't text (a garbled reply is never read).
+            UnknownCommandError: if the NanoVNA answers "<command>?".
             TimeoutError: if the prompt doesn't arrive before the timeout.
         """
-        if self._serial is None or not self._serial.is_open:
-            raise ConnectionError("No active serial session open with NanoVNA.")
-
-        try:
-            self._serial.reset_input_buffer()
-            full_command = f"{command}\r".encode("ascii")
-            self._serial.write(full_command)
-
-            raw_response = self._serial.read_until(PROMPT)
-
-            if not raw_response.endswith(PROMPT):
-                raise TimeoutError(
-                    f"Prompt did not arrive before the timeout for command: {command!r}"
-                )
-
-            response_str = raw_response.decode("ascii")
-
-            lines = response_str.splitlines()
-
-            if lines[0] != command:
-                raise SyncError("Driver and device are out of step.")
-
-            output_lines = []
-            for line in lines:
-                if line.strip() == PROMPT.decode().strip():
-                    continue
-                if command and line == command:
-                    continue
-                output_lines.append(line)
-
-            return "\n".join(output_lines).strip()
-
-        except serial.SerialException as err:
-            raise ConnectionError(f"Serial communication error: {err}") from err
+        return "\n".join(self._shell.query(command)).strip()

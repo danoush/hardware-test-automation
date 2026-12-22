@@ -11,15 +11,23 @@ instrument's text, so spacing or number formatting can't change a
 fingerprint; only the values can. One edge: -0.0 and 0.0 hash differently,
 because a float keeps its sign. The tinySA prints "-0.0" for a correction just
 below zero, so that sign is real information.
+
+config/calibrations.toml says which calibration each NanoVNA slot should hold;
+load_calibration_config() reads and checks it (Dec 22).
 """
 
 import hashlib
+import re
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 
 FINGERPRINT_LENGTH = 12
+CALIBRATIONS_PATH = Path(__file__).resolve().parents[1] / "config" / "calibrations.toml"
+NANOVNA_SLOTS = range(5)  # the NanoVNA-H's recall slots, 0 to 4
 
 
 class Calibration(Protocol):
@@ -78,3 +86,86 @@ def save_calibration(path: Path, text: str) -> bool:
     except FileExistsError:
         return False
     return True
+
+
+@dataclass(frozen=True)
+class ExpectedCalibration:
+    """The calibration a slot should hold: its fingerprint, and a note saying
+    what it is (where it was calibrated, when)."""
+
+    fingerprint: str
+    note: str
+
+
+@dataclass(frozen=True)
+class CalibrationConfig:
+    """config/calibrations.toml, checked.
+
+    Attributes:
+        verification_part: the part that may be measured on a slot whose
+            calibration isn't the expected one, to vet a new calibration.
+        slots: {slot number: ExpectedCalibration}; a slot not listed has no
+            expected calibration yet.
+    """
+
+    verification_part: str
+    slots: dict[int, ExpectedCalibration]
+
+
+def parse_calibration_config(config: dict) -> CalibrationConfig:
+    """Check the parsed contents of config/calibrations.toml.
+
+    Each slot is a table under [nanovna.slots], named by its number:
+
+        [nanovna.slots.2]
+        fingerprint = "0ae4dddd085c"
+        note = "SOLT at the cable ends, 50 kHz to 900 MHz, Nov 19"
+
+    The note is optional; other keys are ignored.
+
+    Raises:
+        ValueError: for the first problem found: no verification_part, a slot
+            number outside 0 to 4, or a fingerprint that isn't exactly
+            FINGERPRINT_LENGTH lowercase hex digits (what fingerprint_of
+            returns, so a typo can't ever match and would block the slot).
+    """
+    part = config.get("verification_part")
+    if not isinstance(part, str) or not part:
+        raise ValueError('calibrations.toml needs a verification_part, e.g. "thru"')
+
+    nanovna = config.get("nanovna", {})
+    tables = nanovna.get("slots", {}) if isinstance(nanovna, dict) else None
+    if not isinstance(tables, dict):
+        raise ValueError("[nanovna.slots] must hold one table per slot")
+    slots = {}
+    for name, table in tables.items():
+        if not name.isdigit() or int(name) not in NANOVNA_SLOTS:
+            raise ValueError(
+                f"Slot {name!r} in calibrations.toml isn't a NanoVNA slot (0 to 4)"
+            )
+        if not isinstance(table, dict):
+            raise ValueError(f"[nanovna.slots.{name}] must be a table")
+        fingerprint = table.get("fingerprint")
+        if not isinstance(fingerprint, str) or not re.fullmatch(
+            f"[0-9a-f]{{{FINGERPRINT_LENGTH}}}", fingerprint
+        ):
+            raise ValueError(
+                f"Slot {name}'s fingerprint must be {FINGERPRINT_LENGTH} lowercase "
+                f"hex digits, got {fingerprint!r}"
+            )
+        note = table.get("note", "")
+        if not isinstance(note, str):
+            raise ValueError(f"Slot {name}'s note must be text")
+        slots[int(name)] = ExpectedCalibration(fingerprint, note)
+    return CalibrationConfig(verification_part=part, slots=slots)
+
+
+def load_calibration_config(path: Path = CALIBRATIONS_PATH) -> CalibrationConfig:
+    """Read and check config/calibrations.toml (or `path`).
+
+    Raises:
+        ValueError: if its contents fail parse_calibration_config's checks.
+        FileNotFoundError, tomllib.TOMLDecodeError: left to the caller.
+    """
+    with path.open("rb") as file:
+        return parse_calibration_config(tomllib.load(file))

@@ -1,7 +1,8 @@
 """Tests for scripts/bench_nanovna.py.
 
 The NanoVNA's replies come from our unit (tests/fixtures/nanovna_calibration_
-slot2.txt and _slot0.txt, captured Dec 15). The sweep rows are SIMULATED,
+slot2.txt and _slot0.txt, captured Dec 15; nanovna_shell.txt for "info",
+captured Dec 14). The sweep rows are SIMULATED,
 built here: a thru at a chosen S21, because these tests check the script's
 steps (refusals, grading, saving), not the analyzer's numbers.
 """
@@ -21,6 +22,8 @@ from scripts.bench_nanovna import REPO_ROOT, main
 FIXTURES = Path(__file__).parent / "fixtures"
 SLOT2 = replies_from_capture(FIXTURES / "nanovna_calibration_slot2.txt")
 SLOT0 = replies_from_capture(FIXTURES / "nanovna_calibration_slot0.txt")
+INFO = b"info\r"
+INFO_REPLY = replies_from_capture(FIXTURES / "nanovna_shell.txt")[INFO]
 SLOT2_FINGERPRINT = "0ae4dddd085c"
 SLOT0_FINGERPRINT = "7b0741b17163"
 SCAN = b"scan 50000 900000000 101 0b111\r"
@@ -42,6 +45,7 @@ def nanovna_replies(calibration, slot, scan_reply=None, **changes):
     command's whole reply: edelay_s21=b"..." for "edelay s21", and so on."""
     replies = {
         b"\r": b"\r\nch> ",
+        INFO: INFO_REPLY,
         f"recall {slot}\r".encode(): f"recall {slot}\r\nch> ".encode(),
         b"version\r": b"version\r\n1.2.50\r\nch> ",
         **calibration,
@@ -70,7 +74,7 @@ def test_a_thru_on_slot_2_passes_and_is_saved_with_its_calibration(tmp_path, cap
     out = capsys.readouterr().out
     assert f"Calibration fingerprint: {SLOT2_FINGERPRINT}" in out
     assert "PASS: worst error -0.000 dB" in out  # a perfect simulated thru
-    assert fake.written[1] == b"recall 2\r"  # the slot comes first
+    assert fake.written[:3] == [b"\r", INFO, b"recall 2\r"]  # identity, then slot
     assert fake.written[-1] == RESUME
     (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
     sweep, metadata = load_sweep(sweep_file)
@@ -291,3 +295,143 @@ def test_an_unknown_part_lists_the_filters_too(tmp_path):
     with pytest.raises(ValueError) as error:
         main(["x", "2", "lpf_50"], open_vna=must_not_open, repo_root=tmp_path)
     assert str(error.value).endswith("\nthru\nvlf120")
+
+
+# ---------- the slot must hold the calibration config/calibrations.toml expects ----------
+
+
+def run_refused(argv, replies, tmp_path):
+    """Run main(), expecting it to stop; return (the message, the fake)."""
+    fake = FakeSerial(replies)
+    with pytest.raises(SystemExit) as stop:
+        main(
+            argv,
+            open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+            repo_root=tmp_path,
+        )
+    return str(stop.value), fake
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["pad_check", "2", "pad_3db"], ["lpf_check", "2", "vlf120"], ["open_ports", "2"]],
+)
+def test_any_part_on_a_slot_holding_another_calibration_is_refused(tmp_path, argv):
+    # Slot 2 recalled, but it holds the factory calibration's terms (captured
+    # from slot 0): same six flags, different fingerprint.
+    message, fake = run_refused(argv, nanovna_replies(SLOT0, 2), tmp_path)
+    assert message.startswith(
+        f"Refusing to measure: slot 2 holds calibration {SLOT0_FINGERPRINT}, but "
+        f"config/calibrations.toml expects {SLOT2_FINGERPRINT} (SOLT at the cable"
+    )
+    assert message.endswith("python scripts/bench_nanovna.py thru_check 2 thru")
+    assert SCAN not in fake.written  # never measured
+    assert fake.written[-1] == RESUME
+    assert not (tmp_path / "data").exists()
+
+
+def test_a_slot_with_no_entry_refuses_parts(tmp_path):
+    # Slot 3 isn't in config/calibrations.toml (its padded-port-2 calibration
+    # was never captured).
+    message, fake = run_refused(
+        ["pad_check", "3", "pad_3db"], nanovna_replies(SLOT2, 3), tmp_path
+    )
+    assert "slot 3 has no entry in config/calibrations.toml" in message
+    assert SCAN not in fake.written
+
+
+def test_the_thru_vets_a_new_calibration_and_says_what_to_record(tmp_path, capsys):
+    run(["thru_check", "3", "thru"], nanovna_replies(SLOT2, 3), tmp_path)
+
+    out = capsys.readouterr().out
+    assert "Slot 3's calibration is new: measuring the thru to vet it" in out
+    assert "PASS: worst error" in out
+    assert (
+        "The thru passed on slot 3's new calibration. To measure other parts on "
+        "it, put this in config/calibrations.toml:\n\n[nanovna.slots.3]\n"
+        f'fingerprint = "{SLOT2_FINGERPRINT}"\n'
+    ) in out
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert (metadata["cal_check"], metadata["result"]) == ("new", "PASS")
+
+
+def test_a_changed_calibration_that_passes_replaces_the_slots_entry(tmp_path, capsys):
+    run(["thru_check", "2", "thru"], nanovna_replies(SLOT0, 2), tmp_path)
+    out = capsys.readouterr().out
+    assert "Slot 2's calibration is changed: measuring the thru to vet it" in out
+    assert "config/calibrations.toml, in place of slot 2's entry:" in out
+    assert f'fingerprint = "{SLOT0_FINGERPRINT}"' in out
+
+
+def test_a_calibration_that_fails_the_thru_isnt_offered_for_recording(tmp_path, capsys):
+    # The factory calibration's Nov 19 error, on a slot expected to hold ours.
+    scan = simulated_scan({np.linspace(50e3, 900e6, 101)[45]: 0.29})
+    run(["thru_check", "2", "thru"], nanovna_replies(SLOT0, 2, scan), tmp_path)
+    out = capsys.readouterr().out
+    assert "FAIL: worst error -0.290 dB" in out
+    assert (
+        "The thru failed on slot 2's changed calibration: recalibrate the slot, "
+        "then check it again."
+    ) in out
+    assert "[nanovna.slots" not in out
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert (metadata["cal_check"], metadata["result"]) == ("changed", "FAIL")
+
+
+def test_the_expected_calibration_is_named_and_recorded(tmp_path, capsys):
+    run(["pad_check", "2", "pad_3db"], nanovna_replies(SLOT2, 2), tmp_path)
+    out = capsys.readouterr().out
+    assert "Slot 2 holds its expected calibration: SOLT at the cable ends" in out
+    assert "To measure other parts" not in out
+    (sweep_file,) = tmp_path.glob("data/20*/pad_check_*.csv")
+    assert load_sweep(sweep_file)[1]["cal_check"] == "expected"
+
+
+def test_a_bad_calibration_config_stops_before_the_port_opens(tmp_path, monkeypatch):
+    def bad_config():
+        raise ValueError("Slot 2's fingerprint must be 12 lowercase hex digits")
+
+    def must_not_open(port):
+        raise AssertionError("the port was opened")
+
+    monkeypatch.setattr("scripts.bench_nanovna.load_calibration_config", bad_config)
+    with pytest.raises(ValueError, match="fingerprint"):
+        main(["x", "2", "thru"], open_vna=must_not_open, repo_root=tmp_path)
+
+
+# ---------- the port ----------
+
+
+@pytest.mark.parametrize(
+    "argv_tail, port", [([], "COM3"), (["--port", "COM6"], "COM6")]
+)
+def test_the_port_defaults_to_com3_and_can_be_chosen(tmp_path, argv_tail, port):
+    opened = []
+    fake = FakeSerial(nanovna_replies(SLOT2, 2))
+
+    def open_vna(name):
+        opened.append(name)
+        return NanoVNA(name, serial_factory=factory_for(fake))
+
+    main(["thru_check", "2", "thru", *argv_tail], open_vna=open_vna, repo_root=tmp_path)
+    assert opened == [port]
+
+
+def test_a_tinysa_on_the_port_gets_nothing_but_info(tmp_path):
+    # Our tinySA's real "info". Before Dec 22 the script's first command was
+    # "recall 2", which would have reached the tinySA.
+    replies = nanovna_replies(SLOT2, 2)
+    replies[INFO] = (
+        b"info\r\ntinySA ULTRA+ ZS406\r\n2019-2024 Copyright @Erik Kaashoek\r\nch> "
+    )
+    fake = FakeSerial(replies)
+    with pytest.raises(ConnectionError, match="COM3 isn't a NanoVNA-H"):
+        main(
+            ["thru_check", "2", "thru"],
+            open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+            repo_root=tmp_path,
+        )
+    assert fake.written == [b"\r", INFO]
+    assert not (tmp_path / "data").exists()

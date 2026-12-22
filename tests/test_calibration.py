@@ -1,4 +1,5 @@
-"""Tests for core/calibration.py: fingerprints and the once-per-calibration file."""
+"""Tests for core/calibration.py: fingerprints, the once-per-calibration file,
+and config/calibrations.toml (which calibration each slot should hold)."""
 
 import hashlib
 import struct
@@ -6,7 +7,14 @@ import struct
 import numpy as np
 import pytest
 
-from core.calibration import FINGERPRINT_LENGTH, fingerprint_of, save_calibration
+from core.calibration import (
+    FINGERPRINT_LENGTH,
+    ExpectedCalibration,
+    fingerprint_of,
+    load_calibration_config,
+    parse_calibration_config,
+    save_calibration,
+)
 
 
 def test_fingerprint_is_12_lowercase_hex_digits():
@@ -58,3 +66,80 @@ def test_save_calibration_writes_once_and_never_overwrites(tmp_path):
     assert save_calibration(path, "first\n") is True
     assert save_calibration(path, "second\n") is False
     assert path.read_text(encoding="utf-8") == "first\n"
+
+
+# ---------- config/calibrations.toml ----------
+
+
+def test_the_repos_config_expects_the_factory_and_cable_end_calibrations():
+    # Slot 0's and slot 2's fingerprints as bench_nanovna.py printed them on
+    # Dec 15 and 16 (and as tests/test_bench_nanovna.py computes them from the
+    # captured terms).
+    config = load_calibration_config()
+    assert config.verification_part == "thru"
+    assert {slot: entry.fingerprint for slot, entry in config.slots.items()} == {
+        0: "7b0741b17163",
+        2: "0ae4dddd085c",
+    }
+    assert all(entry.note for entry in config.slots.values())
+
+
+def test_a_note_is_optional_and_other_keys_are_ignored():
+    config = parse_calibration_config(
+        {
+            "verification_part": "thru",
+            "nanovna": {
+                "slots": {
+                    "3": {"fingerprint": "0123456789ab", "calibrated_by": "me"},
+                    "4": {"fingerprint": "ba9876543210", "note": "port 2 padded"},
+                }
+            },
+        }
+    )
+    assert config.slots == {
+        3: ExpectedCalibration("0123456789ab", ""),
+        4: ExpectedCalibration("ba9876543210", "port 2 padded"),
+    }
+
+
+def test_no_slots_means_no_slot_has_an_expected_calibration():
+    assert parse_calibration_config({"verification_part": "thru"}).slots == {}
+
+
+def slot_config(slot="2", **table):
+    """A parsed calibrations.toml with one slot's table."""
+    return {"verification_part": "thru", "nanovna": {"slots": {slot: table}}}
+
+
+@pytest.mark.parametrize(
+    "config, message",
+    [
+        ({}, "needs a verification_part"),
+        ({"verification_part": ""}, "needs a verification_part"),
+        ({"verification_part": 3}, "needs a verification_part"),
+        ({"verification_part": "thru", "nanovna": 5}, r"\[nanovna.slots\] must"),
+        (
+            {"verification_part": "thru", "nanovna": {"slots": ["2"]}},
+            r"\[nanovna.slots\] must",
+        ),
+        (slot_config("5", fingerprint="0ae4dddd085c"), "'5' .* isn't a NanoVNA slot"),
+        (slot_config("-1", fingerprint="0ae4dddd085c"), "isn't a NanoVNA slot"),
+        (slot_config("two", fingerprint="0ae4dddd085c"), "isn't a NanoVNA slot"),
+        (
+            {"verification_part": "thru", "nanovna": {"slots": {"2": "0ae4dddd085c"}}},
+            r"\[nanovna.slots.2\] must be a table",
+        ),
+        (slot_config(), "got None"),  # no fingerprint
+        (slot_config(fingerprint="0AE4DDDD085C"), "lowercase hex"),  # capitals
+        (slot_config(fingerprint="0ae4dddd085"), "12 lowercase hex"),  # 11 digits
+        (slot_config(fingerprint="0ae4dddd085cc"), "12 lowercase hex"),  # 13
+        (slot_config(fingerprint="0ae4dddd085g"), "12 lowercase hex"),  # not hex
+        (slot_config(fingerprint=123456789012), "got 123456789012"),  # a number
+        (slot_config(fingerprint="0ae4dddd085c", note=5), "note must be text"),
+    ],
+)
+def test_a_bad_calibration_config_is_refused(config, message):
+    # A fingerprint that can never match would silently block its slot, so a
+    # typo is an error here rather than a refusal at the bench.
+    with pytest.raises(ValueError, match=message):
+        parse_calibration_config(config)

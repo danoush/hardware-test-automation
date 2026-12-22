@@ -1,0 +1,19 @@
+# The calibration each NanoVNA slot should hold, by fingerprint: the 12 hex
+# digits bench_nanovna.py prints as "Calibration fingerprint", a hash of the
+# slot's error terms and frequencies (core/calibration.py).
+#
+# bench_nanovna.py measures only on a slot whose fingerprint matches its entry
+# here, because the status flags can't tell calibrations apart. The one
+# exception is the verification part: on a slot with a new or changed
+# calibration it still measures that part, so a check can vet the
+# calibration, and if the check passes it prints the entry to put here.
+
+verification_part = "thru"
+
+[nanovna.slots.0]
+fingerprint = "7b0741b17163"
+note = "factory calibration, loads at power-on"
+
+[nanovna.slots.2]
+fingerprint = "0ae4dddd085c"
+note = "SOLT at the cable ends, 50 kHz to 900 MHz, Nov 19"

@@ -1,0 +1,13 @@
+# Real replies from our NanoVNA-H (firmware 1.2.50), captured Dec 14, 2026
+# (kept locally as Claude outputs/nanovna_capture.txt). Each block is:
+# command -> the bytes the NanoVNA sent back. The empty command gets a fresh
+# prompt; an unknown one gets its name and a '?'.
+'' -> b'\r\nch> '
+
+'version' -> b'version\r\n1.2.50\r\nch> '
+
+'info' -> b'info\r\nBoard: NanoVNA-H\r\n2019-2026 Copyright NanoVNA.com\r\nbased on  @DiSlord @edy555 ... source\r\nLicensed under GPL.\r\nVersion: 1.2.50 [p:101, IF:12k, ADC:192k, Lcd:320x240]\r\nBuild Time: May 16 2026 - 12:42:11\r\nArchitecture: ARMv6-M Core Variant: Cortex-M0\r\nPlatform: STM32F072xB Entry Level Medium Density devices\r\nch> '
+
+'help' -> b'help\r\nCommands: scan scan_bin data frequencies freq sweep power offset bandwidth time sd_list sd_read sd_delete saveconfig clearconfig dump touchcal touchtest pause resume msg cal save recall trace marker edelay s21offset capture measure refresh touch release vbat tcxo reset smooth config usart_cfg usart vbat_offset transform threshold help info version color\r\nch> '
+
+'bogus' -> b'bogus\r\nbogus?\r\nch> '
