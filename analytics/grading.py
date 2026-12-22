@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from analytics.limits import FilterLimits
+from analytics.limits import AttenuatorLimits, FilterLimits
 from core.vna import SweepResult
 
 
@@ -28,6 +28,17 @@ class Grade:
     worst_error_db: float
     worst_frequency_hz: float
 
+    def summary(self) -> str:
+        """The worst point in words, e.g. "worst error -0.359 dB at 549.019 MHz".
+
+        No PASS or FAIL: the scripts print that from `passed`, in their own
+        layout.
+        """
+        return (
+            f"worst error {self.worst_error_db:+.3f} dB "
+            f"at {self.worst_frequency_hz / 1e6:.3f} MHz"
+        )
+
 
 @dataclass(frozen=True)
 class FilterGrade:
@@ -46,6 +57,20 @@ class FilterGrade:
     worst_passband_frequency_hz: float
     worst_stopband_rejection_db: float
     worst_stopband_frequency_hz: float
+
+    def summary(self) -> str:
+        """Each band's worst point in words: the passband's highest loss and
+        the stopband's lowest, e.g. "worst passband loss 0.749 dB at
+        117.043 MHz, worst stopband rejection 33.507 dB at 486.023 MHz".
+
+        No PASS or FAIL: the scripts print that from `passed`.
+        """
+        return (
+            f"worst passband loss {self.worst_passband_loss_db:.3f} dB "
+            f"at {self.worst_passband_frequency_hz / 1e6:.3f} MHz, "
+            f"worst stopband rejection {self.worst_stopband_rejection_db:.3f} dB "
+            f"at {self.worst_stopband_frequency_hz / 1e6:.3f} MHz"
+        )
 
 
 def grade_attenuation(
@@ -182,3 +207,34 @@ def grade_lowpass(result: SweepResult, limits: FilterLimits) -> FilterGrade:
         worst_stopband_rejection_db=worst_stopband_rejection_db,
         worst_stopband_frequency_hz=worst_stopband_frequency_hz,
     )
+
+
+def grade_part(
+    result: SweepResult, limits: AttenuatorLimits | FilterLimits
+) -> Grade | FilterGrade:
+    """Grade a sweep with whichever grader fits the part's limits.
+
+    part_limits() returns AttenuatorLimits or FilterLimits; this picks
+    grade_attenuation() or grade_lowpass() to match, so a script can grade
+    any part the limits file names.
+
+    Args:
+        result: The measured sweep.
+        limits: The part's limits, from part_limits().
+
+    Returns:
+        A Grade for an attenuator, a FilterGrade for a filter. Both have
+        `passed` and `summary()`.
+
+    Raises:
+        TypeError: for any other kind of limits.
+        ValueError: whatever the grader raises (a band the sweep doesn't
+            cover, or one with no points).
+    """
+    if isinstance(limits, AttenuatorLimits):
+        return grade_attenuation(
+            result, limits.nominal_db, limits.tolerance_db, limits.band_hz
+        )
+    if isinstance(limits, FilterLimits):
+        return grade_lowpass(result, limits)
+    raise TypeError(f"No grader for {type(limits).__name__}.")

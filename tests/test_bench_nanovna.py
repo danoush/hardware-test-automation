@@ -16,7 +16,7 @@ from analytics.limits import attenuator_limits, load_limits
 from core.nanovna import NanoVNA
 from core.provenance import config_fingerprint
 from core.sweep_file import load_sweep
-from scripts.bench_nanovna import main
+from scripts.bench_nanovna import REPO_ROOT, main
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SLOT2 = replies_from_capture(FIXTURES / "nanovna_calibration_slot2.txt")
@@ -122,8 +122,17 @@ def test_without_a_part_it_saves_the_sweep_ungraded(tmp_path):
 
 
 def test_a_graded_sweep_records_the_code_and_the_limits(tmp_path, monkeypatch):
-    monkeypatch.setattr("scripts.bench_nanovna.code_version", lambda root: "13c8930")
+    asked_about = []
+
+    def fake_code_version(root):
+        asked_about.append(root)
+        return "13c8930"
+
+    monkeypatch.setattr("scripts.bench_nanovna.code_version", fake_code_version)
     run(["thru_check", "2", "thru"], nanovna_replies(SLOT2, 2), tmp_path)
+    # The version describes the code that ran, so git is asked about the
+    # script's own repository, not the folder the data went to.
+    assert asked_about == [REPO_ROOT]
     (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
     metadata = load_sweep(sweep_file)[1]
     assert metadata["code_version"] == "13c8930"
@@ -141,7 +150,7 @@ def test_a_grading_error_still_saves_the_sweep(tmp_path, monkeypatch):
     def broken_grading(*args):
         raise ValueError("grading failed (simulated)")
 
-    monkeypatch.setattr("scripts.bench_nanovna.grade_attenuation", broken_grading)
+    monkeypatch.setattr("scripts.bench_nanovna.grade_part", broken_grading)
     fake = FakeSerial(nanovna_replies(SLOT2, 2))
     with pytest.raises(ValueError, match="simulated"):
         main(
@@ -224,3 +233,61 @@ def test_a_bad_slot_stops_before_the_port_opens(tmp_path, bad_slot):
     with pytest.raises(SystemExit) as stop:
         main(["x", bad_slot], open_vna=must_not_open, repo_root=tmp_path)
     assert stop.value.code == 2  # argparse's usage error
+
+
+def simulated_lowpass(stopband_db):
+    """The reply to SCAN for a SIMULATED low-pass filter: 0.5 dB of loss
+    below 300 MHz and `stopband_db` of loss from 300 MHz up."""
+    return simulated_scan(
+        {
+            hz: -stopband_db if hz >= 300e6 else -0.5
+            for hz in np.linspace(50e3, 900e6, 101)
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "stopband_db, outcome",
+    [(40.0, "PASS"), (20.5, "PASS"), (19.5, "FAIL")],  # vlf120 needs >= 20 dB
+)
+def test_a_filter_is_graded_against_its_own_limits(
+    tmp_path, capsys, stopband_db, outcome
+):
+    replies = nanovna_replies(SLOT2, 2, scan_reply=simulated_lowpass(stopband_db))
+    run(["vlf120_check", "2", "vlf120"], replies, tmp_path)
+
+    (sweep_file,) = tmp_path.glob("data/20*/vlf120_check_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert metadata["part"] == "vlf120"
+    assert metadata["result"] == outcome
+    # The filter's own limits are recorded, as written in limits.toml...
+    assert metadata["passband_hz"] == "50000 to 120000000"
+    assert metadata["max_passband_loss_db"] == "1"
+    assert metadata["stopband_hz"] == "300000000 to 900000000"
+    assert metadata["min_stopband_rejection_db"] == "20"
+    assert "nominal_db" not in metadata  # ...and no attenuator's fields
+    assert metadata["limits_fingerprint"] == config_fingerprint(load_limits())
+    out = capsys.readouterr().out
+    assert "Limits for vlf120:" in out
+    assert (
+        f"{outcome}: worst passband loss 0.500 dB at 0.050 MHz, "
+        f"worst stopband rejection {stopband_db:.3f} dB at 306.033 MHz"
+    ) in out
+
+
+def test_a_thru_graded_as_a_filter_fails_on_its_stopband(tmp_path, capsys):
+    # A thru has no loss anywhere, so it can't pass as a low-pass filter:
+    # catches grading with the wrong kind of limits.
+    run(["thru_as_vlf120", "2", "vlf120"], nanovna_replies(SLOT2, 2), tmp_path)
+    (sweep_file,) = tmp_path.glob("data/20*/thru_as_vlf120_*.csv")
+    assert load_sweep(sweep_file)[1]["result"] == "FAIL"
+    assert "FAIL: worst passband loss" in capsys.readouterr().out
+
+
+def test_an_unknown_part_lists_the_filters_too(tmp_path):
+    def must_not_open(port):
+        raise AssertionError("the port was opened")
+
+    with pytest.raises(ValueError) as error:
+        main(["x", "2", "lpf_50"], open_vna=must_not_open, repo_root=tmp_path)
+    assert str(error.value).endswith("\nthru\nvlf120")

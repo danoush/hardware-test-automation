@@ -2,15 +2,18 @@
 
 Usage: python scripts/bench_nanovna.py <label> <slot> [part]
 
-Each sweep's file records how it was made: the slot, the calibration's
-fingerprint and settings, the code version and, with a part, the limits it
-was graded against. The sweep is saved even if grading fails.
+The part, if given, can be an attenuator (e.g. thru) or a filter (e.g.
+vlf120) from config/limits.toml. Each sweep's file records how it was made:
+the slot, the calibration's fingerprint and settings, the code version and,
+with a part, the limits it was graded against. The sweep is saved even if
+grading fails.
 
 main() takes the analyzer and the repo folder as arguments, so
 tests/test_bench_nanovna.py can run it against replies captured from ours.
 """
 
 import argparse
+import dataclasses
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -18,8 +21,8 @@ from time import perf_counter
 
 import numpy as np
 
-from analytics.grading import grade_attenuation
-from analytics.limits import attenuator_limits, load_limits
+from analytics.grading import grade_part
+from analytics.limits import AttenuatorLimits, FilterLimits, load_limits, part_limits
 from core.calibration import save_calibration
 from core.nanovna import NanoVNA, missing_cal_flags
 from core.provenance import code_version, config_fingerprint
@@ -28,6 +31,19 @@ from core.sweep_file import save_sweep
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The sweep, which must land on the calibration's own frequency points.
 START_HZ, STOP_HZ, POINTS = 50e3, 900e6, 101
+
+
+def limits_metadata(limits: AttenuatorLimits | FilterLimits) -> dict[str, str]:
+    """The limits as header lines, named like their fields in limits.toml:
+    dB values as written (0, 0.15), bands as "low to high" in whole hertz."""
+    metadata = {}
+    for field in dataclasses.fields(limits):
+        value = getattr(limits, field.name)
+        if isinstance(value, tuple):
+            metadata[field.name] = f"{value[0]:.0f} to {value[1]:.0f}"
+        else:
+            metadata[field.name] = f"{value:g}"
+    return metadata
 
 
 def main(
@@ -46,7 +62,10 @@ def main(
         help="Saved calibration/recall slot number (0-4)",
     )
     parser.add_argument(
-        "part", nargs="?", default=None, help="Optional part/standard type (e.g., thru)"
+        "part",
+        nargs="?",
+        default=None,
+        help="Optional part from config/limits.toml (e.g., thru or vlf120)",
     )
     args = parser.parse_args(argv)
     label = args.label
@@ -58,7 +77,7 @@ def main(
 
     if part is not None:
         config = load_limits()
-        limits = attenuator_limits(config, part)
+        limits = part_limits(config, part)
 
     with open_vna("COM3") as vna:
         try:
@@ -122,21 +141,14 @@ def main(
             )
             try:
                 if limits is not None:
-                    nominal_db = limits.nominal_db
-                    tolerance_db = limits.tolerance_db
-                    low_hz, high_hz = limits.band_hz
                     metadata.update(
                         {
                             "part": part,
                             "limits_fingerprint": config_fingerprint(config),
-                            "nominal_db": f"{nominal_db:g}",
-                            "tolerance_db": f"{tolerance_db:g}",
-                            "band_hz": f"{low_hz:.0f} to {high_hz:.0f}",
+                            **limits_metadata(limits),
                         }
                     )
-                    grade = grade_attenuation(
-                        result, nominal_db, tolerance_db, limits.band_hz
-                    )
+                    grade = grade_part(result, limits)
                     grade_outcome = "PASS" if grade.passed else "FAIL"
                     metadata["result"] = grade_outcome
             finally:
@@ -186,12 +198,10 @@ def main(
             print("\nCalibration data:", cal_status)
             print("\nIF Bandwidth:", vna._query("bandwidth"))
             if limits is not None:
-                print(f"\nNominal dB: {nominal_db}")
-                print(f"\nTolerance dB: {tolerance_db}")
-                print(
-                    f"{grade_outcome}: worst error {grade.worst_error_db:+.3f} dB "
-                    f"at {grade.worst_frequency_hz / 1e6:.3f} MHz"
-                )
+                print(f"\nLimits for {part}:")
+                for name, value in limits_metadata(limits).items():
+                    print(f"  {name}: {value}")
+                print(f"{grade_outcome}: {grade.summary()}")
         finally:
             vna._query("resume")
 

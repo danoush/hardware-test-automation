@@ -12,7 +12,7 @@ import pytest
 
 from core.scan_file import load_scan
 from core.spectrum_analyzer import SpectrumAnalyzer, SpectrumScan
-from scripts.bench_tinysa import main
+from scripts.bench_tinysa import REPO_ROOT, main
 
 FLOOR_DBM = -95.0
 
@@ -268,7 +268,13 @@ def test_each_scan_records_its_duration_and_a_slow_one_is_noted(
 
 def test_each_scan_records_the_code_version(tmp_path, monkeypatch):
     version = "13c8930 with uncommitted changes"  # made up
-    monkeypatch.setattr("scripts.bench_tinysa.code_version", lambda root: version)
+    asked_about = []
+
+    def fake_code_version(root):
+        asked_about.append(root)
+        return version
+
+    monkeypatch.setattr("scripts.bench_tinysa.code_version", fake_code_version)
     fake = FakeAnalyzer({1: -11.9, 2: -47.5}, fundamental_hz=200e6)
     run_folder = run(
         ["versioned", "COM_TEST", "200", "--lna", "off", "--harmonics", "2"],
@@ -279,6 +285,9 @@ def test_each_scan_records_the_code_version(tmp_path, monkeypatch):
     assert len(scan_files) == 2
     for path in scan_files:
         assert load_scan(path)[1]["code_version"] == version
+    # Asked once per run, about the script's own repository: the scans went
+    # to tmp_path, which isn't one.
+    assert asked_about == [REPO_ROOT]
 
 
 def test_a_quick_scan_gets_no_note(tmp_path, capsys, monkeypatch):

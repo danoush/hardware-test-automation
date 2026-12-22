@@ -1,7 +1,8 @@
 """Load and validate pass/fail limits from config/limits.toml.
 
-load_limits handles TOML file I/O. attenuator_limits accepts parsed config
-data, so callers and tests can also provide their own dictionaries.
+load_limits handles TOML file I/O. attenuator_limits, filter_limits and
+part_limits accept parsed config data, so callers and tests can also provide
+their own dictionaries. part_limits finds a part in either section.
 """
 
 import tomllib
@@ -229,4 +230,54 @@ def filter_limits(config: dict, part: str) -> FilterLimits:
         max_passband_loss_db=max_passband_loss_db,
         stopband_hz=stopband_hz,
         min_stopband_rejection_db=min_stopband_rejection_db,
+    )
+
+
+def part_limits(config: dict, part: str) -> AttenuatorLimits | FilterLimits:
+    """Return one part's limits, whichever section of the limits file it's in.
+
+    The scripts take a part name from the command line without knowing
+    whether it's an attenuator or a filter. This finds out and hands the part
+    to attenuator_limits() or filter_limits(), so every check those make
+    still runs.
+
+    Args:
+        config: The parsed limits file.
+        part: The table name, e.g. "thru" or "vlf120".
+
+    Returns:
+        AttenuatorLimits for a part under [attenuators], FilterLimits for one
+        under [filters].
+
+    Raises:
+        ValueError: if the part is in neither section (the message lists
+            every part, attenuators first, each section in file order); if
+            it's in both, since grading it with one section's limits could
+            pass a part the other would fail; if a section isn't a table; or
+            if the part's own table is bad (that function's own message).
+    """
+    sections = {}
+    for name in ("attenuators", "filters"):
+        section = config.get(name, {})
+        if not isinstance(section, dict):
+            raise ValueError(f"[{name}] in the limits file must be a table of parts.")
+        sections[name] = section
+    attenuators = sections["attenuators"]
+    filters = sections["filters"]
+
+    if part in attenuators and part in filters:
+        raise ValueError(f"{part} is in both attenuators and filters.")
+    if part in attenuators:
+        return attenuator_limits(config, part)
+    if part in filters:
+        return filter_limits(config, part)
+
+    names = list(attenuators) + list(filters)
+    if not names:
+        raise ValueError(
+            f"{part} is not found in part database: it has no attenuators or filters."
+        )
+    available = "\n".join(names)
+    raise ValueError(
+        f"{part} is not found in part database. Please select from:\n{available}"
     )

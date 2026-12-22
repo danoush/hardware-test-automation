@@ -51,3 +51,36 @@ def test_faulty_inputs_raise():
     assert str(exc_info.value) == (f"No files match 'nothing_*.csv' in {data_dir}")
     with pytest.raises(ValueError, match="pad_7db is not found in part database"):
         main(["pad_7db", str(data_dir), "pad_*.csv"])
+
+
+def test_regrades_filter_files_with_exact_output(capsys):
+    # The Nov 19 VLF-120+ sweeps, graded against [filters.vlf120]. NOTES.md,
+    # worked out separately that day: at most 0.75 dB of loss to 120 MHz and
+    # at least 33.4 dB of rejection from 300 to 900 MHz.
+    main(["vlf120", str(data_dir), "vlf120_*.csv"])
+
+    expected = "\n".join(
+        [
+            "vlf120_run1_175300.csv  PASS  worst passband loss 0.749 dB at 117.043 MHz, worst stopband rejection 33.507 dB at 486.023 MHz",
+            "vlf120_run2_175835.csv  PASS  worst passband loss 0.748 dB at 117.043 MHz, worst stopband rejection 33.429 dB at 495.022 MHz",
+            "2 PASS, 0 FAIL",
+            "",
+        ]
+    )
+    assert capsys.readouterr().out == expected
+
+
+def test_a_pad_graded_as_a_filter_fails(capsys):
+    # A 20 dB pad has 20 dB of loss everywhere: far over the passband limit.
+    main(["vlf120", str(data_dir), "pad_20db_run1_*.csv"])
+    assert capsys.readouterr().out == (
+        "pad_20db_run1_125448.csv  FAIL  worst passband loss 19.916 dB at 63.047 MHz, "
+        "worst stopband rejection 19.248 dB at 900.000 MHz\n"
+        "0 PASS, 1 FAIL\n"
+    )
+
+
+def test_an_unknown_part_lists_attenuators_and_filters():
+    with pytest.raises(ValueError) as excinfo:
+        main(["pad_7db", str(data_dir), "pad_*.csv"])
+    assert str(excinfo.value).endswith("pad_20db\nthru\nvlf120")
