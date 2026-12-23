@@ -6,6 +6,66 @@ Python test automation built around real instruments: a NanoVNA-H vector network
 
 I'm building this toward test and validation work in RF, optical transceivers and silicon photonics. Everything outside `prototypes/` runs against real instruments.
 
+## At a glance
+
+- **Drivers that check what they're talking to.** The NanoVNA and the tinySA share a USB serial shell and USB IDs, so on Windows either can end up on the same COM port. Each driver reads `info` before sending anything that changes the instrument's state, and refuses the wrong instrument: on Dec 22 a tinySA on the NanoVNA's port got nothing but an empty line and `info` before the refusal. Without a port named, both bench scripts use the same check to find their own instrument among the ports with those USB IDs.
+- **No measurement on an unexpected calibration.** Each calibration is fingerprinted (a hash of its error terms) and checked against `config/calibrations.toml` before a part is measured. The status flags alone can't tell calibrations apart: the factory calibration sets all six and reads a thru about 0.3 dB off, so the config lists it as unverified and only a thru check runs on it.
+- **The station measured as carefully as the parts.** Thru checks held within 0.09 dB over five hours, yet every pad in a ±0.1 dB attenuator kit read 0.21–0.41 dB light at its worst point. That's a test uncertainty ratio of about 1:1, so this station can't verify that spec. Padding port 2 showed that uncorrected port-2 mismatch is a large part of the error.
+- **Harmonics checked for being real.** The fundamental and six harmonics are each scanned twice, the second time with 10 dB more input attenuation: 14 scans in about 6 seconds. A consistency check caught a scan that missed a line by more than 60 dB, and the strict parser caught a firmware formatting bug.
+- **Every run leaves a record.** Each sweep and scan file holds its raw data plus the code version, calibration fingerprint, instrument settings and limits it was graded against. CI replays captured instrument output on every push.
+
+```mermaid
+flowchart LR
+  VNA["NanoVNA-H"] -->|USB serial| SH["core/serial_shell.py"]
+  SA["tinySA Ultra+"] -->|USB serial| SH
+  SH --> NV["core/nanovna.py"]
+  SH --> TS["core/tinysa.py"]
+  DMM["OWON XDM1041"] -->|SCPI over PyVISA| OW["core/owon_xdm1041.py"]
+  NV --> BN["scripts/bench_nanovna.py"]
+  TS --> BT["scripts/bench_tinysa.py"]
+  CFG["config/limits.toml<br>config/calibrations.toml"] --> BN
+  BN --> GR["analytics/grading.py"]
+  BT --> HA["analytics/harmonics.py"]
+  BN --> DATA["data/: sweeps, scans and calibration records"]
+  BT --> DATA
+```
+
+## What a run looks like
+
+A refusal from the Dec 22 bench session: slot 3 holds a calibration that isn't in the station config, so nothing is swept.
+
+```
+1.2.50
+Calibration fingerprint: 5f2e78168fb8
+Port COM3 is open, closing it now
+Refusing to measure: slot 3 holds calibration 5f2e78168fb8, but slot 3 has no entry in config/calibrations.toml. If you recalibrated it, check the thru first: python scripts/bench_nanovna.py thru_check 3 thru
+```
+
+The header of a passing thru sweep from the same session ([`data/2026-12-22/thru_check_073441.csv`](data/2026-12-22/thru_check_073441.csv)), the record every sweep carries above its data:
+
+```
+# label: thru_check
+# slot: 2
+# cal_status: load isoln Es Er Et cal'ed
+# firmware_version: 1.2.50
+# time: 2026-12-22T07:34:41-08:00
+# code_version: 49a2724
+# cal_fingerprint: 0ae4dddd085c
+# edelay_s11_ps: 0
+# edelay_s21_ps: 0
+# s21offset_db: 0
+# power: auto
+# if_bandwidth_hz: 1000
+# harmonic_threshold_hz: 300000110
+# cal_check: expected
+# part: thru
+# limits_fingerprint: a9155207690d
+# nominal_db: 0
+# tolerance_db: 0.15
+# band_hz: 50000 to 676000000
+# result: PASS
+```
+
 ## What's in it
 
 | Path | What it does |
@@ -13,18 +73,18 @@ I'm building this toward test and validation work in RF, optical transceivers an
 | `core/vna.py` | The `VNA` interface every driver implements, and `SweepResult`: frequencies plus complex S11 and S21. A `SweepResult` can't be built with fewer than two points or with frequencies that aren't strictly ascending. |
 | `core/nanovna.py` | The NanoVNA-H driver, on the serial shell it shares with the tinySA (`core/serial_shell.py`). `connect()` refuses any device whose `info` doesn't start with `Board: NanoVNA-H`: the tinySA answers the same prompt and has the same USB IDs, so Windows can give either one COM3, and a tinySA there only ever gets `info`. It runs `scan` for fresh data. Timeouts, malformed lines, an unknown command and a lost command echo raise exceptions instead of being skipped. `missing_cal_flags()` reads the analyzer's calibration status. `calibration()` reads the loaded calibration itself: its five error terms at every frequency, plus the settings that shift the data (electrical delay, S21 offset, output power, IF bandwidth, harmonic threshold). |
 | `core/multimeter.py`, `core/owon_xdm1041.py` | The `Multimeter` interface and the OWON XDM1041 driver, over PyVISA on the meter's USB serial port. `connect()` checks `*IDN?`, so a different instrument on that port is refused. `read_resistance_ohm()` checks that the meter is on its resistance function before reading, because a bare reading carries no unit. It refuses the overload value (1E+9) instead of returning it as a measurement, and turns timeouts into exceptions. |
-| `core/calibration.py` | Calibration fingerprints: the first 12 hex digits of a SHA-256 over a calibration's numbers, hashed as 64-bit floats so number formatting can't change it. Two measurements with the same fingerprint were taken with the same calibration loaded. `save_calibration()` writes a calibration's full detail to `data/calibrations/` the first time it's seen. `load_calibration_config()` reads and checks `config/calibrations.toml`, which says which calibration each NanoVNA slot should hold. |
+| `core/calibration.py` | Calibration fingerprints: the first 12 hex digits of a SHA-256 over a calibration's numbers, hashed as 64-bit floats so number formatting can't change it. Two measurements with the same fingerprint were taken with the same calibration loaded. `save_calibration()` writes a calibration's full detail to `data/calibrations/` the first time it's seen. `load_calibration_config()` reads and checks `config/calibrations.toml`, which says which calibration each NanoVNA slot should hold; an entry marked `verified = false` is a known calibration that failed the thru check, like the factory one in slot 0. |
 | `core/sweep_file.py` | Saves a sweep and its metadata to CSV at full precision, never overwriting an existing file, and reads it back. |
-| `core/serial_shell.py` | The USB serial shell that the NanoVNA and tinySA firmware share: send one command, check its echo, read to the `ch> ` prompt. An unknown command, a lost echo or a missing prompt raises an exception; a timeout says what arrived first (nothing, part of the echo, or the echo and some lines), which tells a command that never reached the instrument from a reply that stalled. Both instruments print the same prompt, so each driver must check the instrument's identity after opening the port. Both drivers use it. |
+| `core/serial_shell.py` | The USB serial shell that the NanoVNA and tinySA firmware share: send one command, check its echo, read to the `ch> ` prompt. An unknown command, a lost echo or a missing prompt raises an exception; a timeout says what arrived first (nothing, part of the echo, or the echo and some lines), which tells a command that never reached the instrument from a reply that stalled. Both instruments print the same prompt, so each driver must check the instrument's identity after opening the port. Both drivers use it. `shell_ports()` lists the ports with the two instruments' shared USB ID (0483:5740), and `find_port()` tries each one with a driver's own identity check (an empty command, then `info`), closes it again, and returns the one port that passes, or says what every port answered. |
 | `core/spectrum_analyzer.py`, `core/tinysa.py` | The `SpectrumAnalyzer` interface, `SpectrumScan` (frequencies plus levels in dBm, refusing NaN, infinities and frequencies that don't ascend) and the tinySA Ultra driver. `connect()` refuses an instrument whose `info` doesn't name a tinySA Ultra, so a NanoVNA on the same COM number is caught. `scan()` checks every row, refuses frequencies off the requested grid (which catches a range the instrument quietly changed) and always sends `resume` afterwards. Written from output captured on our tinySA; the attenuation and RBW commands come from the documentation and were confirmed on the Dec 14 bench run, which also found that the firmware prints −100.0 dBm as `-:.000000e+01` (the parser reads it). `calibration()` reads the level offsets, eight input correction tables and the reference oscillator's correction; `set_external_gain()` sets the external gain, which the tinySA can't report back. After a scan times out, the driver waits for the scan's late rows before sending `resume`, so the timeout is what gets reported (on Dec 16 a stalled scan had surfaced as a sync error), and notes how late the scan finished. |
 | `core/scan_file.py` | Saves a spectrum scan and its metadata to CSV, never overwriting, and reads it back. |
 | `core/provenance.py` | What a saved measurement says about the code and limits behind it: `code_version()` gives the git commit and whether the code had been changed since, and `config_fingerprint()` identifies the limits a sweep was graded against. |
 | `analytics/grading.py` | `grade_attenuation()`: pass/fail of measured attenuation against nominal ± tolerance across a band. It reports the worst error and its frequency, and refuses a band the sweep doesn't fully cover. `grade_lowpass()` grades a low-pass filter: the most loss across its passband and the least rejection across its stopband, each with the frequency where it occurs. `grade_part()` picks whichever of the two fits the part's limits, and each grade's `summary()` gives its worst points in words. |
 | `analytics/limits.py`, `config/limits.toml` | Pass/fail limits for each part (the six pads, a thru and the VLF-120+ filter), kept in a TOML file. `load_limits()` reads the file; `attenuator_limits()` and `filter_limits()` check one part's entry (missing keys, bad values, bad bands). `part_limits()` finds a part in either section, so the scripts take any part name; an unknown one gets the list of valid names, and a name in both sections is refused. |
 | `analytics/harmonics.py` | A scan's peak and noise floor, and the attenuation check: with 10 dB more input attenuation, a real signal keeps its level relative to the fundamental, while a line made inside the analyzer moves by 10 dB or more: a 2nd-order product drops 10 dB, a 3rd-order one 20 dB, and the analyzer's own spurs rise 10 dB. Spurious responses that are linear in the input, such as images, move like real signals, so this check can't see them; moving the source's frequency can. A move nothing can produce, such as a line the repeat shows but the first scan doesn't, means one of the two scans is wrong, and `scans_disagree()` flags it (added Dec 17, after exactly that happened). |
-| `scripts/bench_nanovna.py` | Bench run: `python scripts/bench_nanovna.py <label> <slot> [part] [--port COM6]` (the port defaults to COM3). It looks up the part's limits and the slot's expected calibration before touching the analyzer, recalls the calibration slot, stops unless the analyzer reports a complete calibration with correction on, reads the calibration and stops on a nonzero electrical delay (S11's or S21's) or S21 offset or a slot calibrated at other frequencies, stops if the slot's fingerprint isn't the one `config/calibrations.toml` expects (except for the thru, which may be measured to vet a new or changed calibration, and prints the entry to record when it passes), sweeps 50 kHz–900 MHz (101 points) and saves the sweep under `data/<date>/` with the calibration's fingerprint and settings, the code version and, given a part, the limits it was graded against in its header. The sweep is saved even if grading fails. A calibration it hasn't seen before is saved in full under `data/calibrations/`. Given a part, an attenuator or a filter, it prints PASS or FAIL with the worst point and its frequency. It sends `resume` in a `finally` block, so the analyzer's own live sweep restarts even after an error. Its `main()` takes the analyzer and the repo folder as arguments, so the tests run it against captured replies. |
+| `scripts/bench_nanovna.py` | Bench run: `python scripts/bench_nanovna.py <label> <slot> [part] [--port COM6]` (without `--port` it finds the NanoVNA-H itself, with `find_port()`). It looks up the part's limits and the slot's expected calibration before touching the analyzer, recalls the calibration slot, stops unless the analyzer reports a complete calibration with correction on, reads the calibration and stops on a nonzero electrical delay (S11's or S21's) or S21 offset or a slot calibrated at other frequencies, stops if the slot's fingerprint isn't the one `config/calibrations.toml` expects, or the entry marks it `verified = false` (except for the thru, which may be measured to vet a new, changed or unverified calibration, and prints the entry to record when it passes), sweeps 50 kHz–900 MHz (101 points) and saves the sweep under `data/<date>/` with the port, the calibration's fingerprint and settings, the code version and, given a part, the limits it was graded against in its header. The sweep is saved even if grading fails. A calibration it hasn't seen before is saved in full under `data/calibrations/`. Given a part, an attenuator or a filter, it prints PASS or FAIL with the worst point and its frequency. It sends `resume` in a `finally` block, so the analyzer's own live sweep restarts even after an error. Its `main()` takes the analyzer and the repo folder as arguments, so the tests run it against captured replies. |
 | `scripts/regrade.py` | Re-grades saved sweeps without hardware: `python scripts/regrade.py <part> <folder> <pattern>` prints PASS or FAIL with the worst point for each matching file, then a count. The part can be an attenuator or a filter. Useful when limits change. |
-| `scripts/bench_tinysa.py` | `python scripts/bench_tinysa.py <label> <port> <fundamental_mhz> --lna off [--atten-check]`: scans a 2 MHz window around each harmonic, saves every raw scan the moment it arrives, then prints each harmonic in dBm and dBc. With `--atten-check` it repeats every scan with 10 dB more attenuation and labels each line real or analyzer-made, or says that a harmonic's two scans disagree and need a re-run. Every run sets the external gain (`--ext-gain-db`, default 0) and records the calibration's fingerprint, the code version and the scan's duration with each scan. First run Dec 14: [`data/2026-12-14/NOTES.md`](data/2026-12-14/NOTES.md). |
+| `scripts/bench_tinysa.py` | `python scripts/bench_tinysa.py <label> [port] <fundamental_mhz> --lna off [--atten-check]` (without a port it finds the tinySA itself, with `find_port()`): scans a 2 MHz window around each harmonic, saves every raw scan the moment it arrives, then prints each harmonic in dBm and dBc. With `--atten-check` it repeats every scan with 10 dB more attenuation and labels each line real or analyzer-made, or says that a harmonic's two scans disagree and need a re-run. Every run sets the external gain (`--ext-gain-db`, default 0) and records the calibration's fingerprint, the code version and the scan's duration with each scan. First run Dec 14: [`data/2026-12-14/NOTES.md`](data/2026-12-14/NOTES.md). |
 | `scripts/plot_nov19.py` | Draws the Nov 19 pad results (the figure below) from the saved sweeps. |
 | `data/` | Raw sweeps from bench sessions, with a notes file per session describing the setup. `data/calibrations/` holds each calibration's full detail, named by its fingerprint. |
 | `tests/` | pytest suite: driver tests for both analyzers and the multimeter against real captured output, plus sweep-validation, grading, limits, calibration-flag, calibration-record, file round-trip and re-grading tests, and tests of both bench scripts. Every module in `core/` and `analytics/` and every script has tests. |
@@ -48,7 +108,7 @@ Setup: NanoVNA-H (firmware 1.2.50) with two SMA cables, SOLT and isolation calib
 *Run 1 of each pad's two runs, drawn by `scripts/plot_nov19.py`. Blue: port 2 bare (slot 2). Orange: a 10 dB pad left on port 2 and calibrated out (slot 3); that pad was the 10 dB one, so it has no orange line. The gray band is the pads' ±0.1 dB spec, and grading stops at 676 MHz (dashed). Above 300 MHz the analyzer measures on a harmonic, with less signal, which is why the padded 20 dB trace gets noisy.*
 
 - **Thru checks:** five checks over five hours stayed within 0.09 dB of 0 dB from 50 kHz to 676 MHz, and within 0.12 dB up to 900 MHz. One point, 315 MHz, is about five times noisier than its neighbors (±0.09 dB from run to run).
-- **Wrong calibration slot:** the factory calibration (slot 0), which the analyzer loads at power-on, reports the same six calibration flags as the bench calibration but reads the thru up to +0.29 dB mid-band and −0.31 dB at 900 MHz. The flag check can't see this; a thru check can, and since Dec 15 so can the calibration fingerprint saved with every sweep (slot 2's error terms give `0ae4dddd085c`, the factory calibration's `7b0741b17163`). Since Dec 22 `config/calibrations.toml` lists the fingerprint each slot should hold, and the bench script won't measure a part on a slot holding anything else. On the bench that day it passed the thru on slot 2, refused a pad on slot 3 (not listed) before sweeping, and refused a tinySA that had taken COM3 after asking only its `info` ([`data/2026-12-22/NOTES.md`](data/2026-12-22/NOTES.md)). Re-run on Dec 15 and 16, the factory calibration failed the thru both nights (0.26 dB off at 396 MHz) with that fingerprint in each file ([`data/2026-12-16/NOTES.md`](data/2026-12-16/NOTES.md)). Graded in code against the thru limit in `config/limits.toml` (0 ± 0.15 dB from 50 kHz to 676 MHz, set from this session's data), all six thru checks taken on bench calibrations pass (the five above plus the first one, on the previous week's calibration). Both factory-calibration runs fail (worst point 0.29 dB off, at 405 MHz), as do the run with the thru disconnected and the slot 3 mix-up described in NOTES.md. `python scripts/regrade.py thru data/2026-11-19 "thru_*.csv"` reproduces this.
+- **Wrong calibration slot:** the factory calibration (slot 0), which the analyzer loads at power-on, reports the same six calibration flags as the bench calibration but reads the thru up to +0.29 dB mid-band and −0.31 dB at 900 MHz. The flag check can't see this; a thru check can, and since Dec 15 so can the calibration fingerprint saved with every sweep (slot 2's error terms give `0ae4dddd085c`, the factory calibration's `7b0741b17163`). Since Dec 22 `config/calibrations.toml` lists the fingerprint each slot should hold, and the bench script won't measure a part on a slot holding anything else. On the bench that day it passed the thru on slot 2, refused a pad on slot 3 (not listed) before sweeping, and refused a tinySA that had taken COM3 after asking only its `info` ([`data/2026-12-22/NOTES.md`](data/2026-12-22/NOTES.md)). Since Dec 23 the config marks the factory calibration `verified = false`, so on slot 0 the script measures only the thru. Re-run on Dec 15 and 16, the factory calibration failed the thru both nights (0.26 dB off at 396 MHz) with that fingerprint in each file ([`data/2026-12-16/NOTES.md`](data/2026-12-16/NOTES.md)). Graded in code against the thru limit in `config/limits.toml` (0 ± 0.15 dB from 50 kHz to 676 MHz, set from this session's data), all six thru checks taken on bench calibrations pass (the five above plus the first one, on the previous week's calibration). Both factory-calibration runs fail (worst point 0.29 dB off, at 405 MHz), as do the run with the thru disconnected and the slot 3 mix-up described in NOTES.md. `python scripts/regrade.py thru data/2026-11-19 "thru_*.csv"` reproduces this.
 - **Every attenuator fails ±0.1 dB on this station.** Graded from 50 kHz to 676 MHz, each pad reads light somewhere by 0.21–0.41 dB, worst between 520 and 590 MHz. Loosening and retightening a pad between its two runs changed the reading by at most 0.11 dB.
 - **Port mismatch is a large part of the error.** With a 10 dB attenuator left on port 2 and calibrated out, the pads read 0.07–0.14 dB more loss on average (closer to nominal), and the drop from 675 to 900 MHz shrinks for the 3, 6 and 20 dB pads (0.27 → 0.12, 0.37 → 0.14 and 0.52 → 0.23 dB, averaging 630–676 MHz against 855–900 MHz). That is what uncorrected port-2 mismatch predicts. The 1 dB pad's 0.15 dB drop doesn't change, so another effect remains (the pads' own roll-off or a residual calibration error). The cost is 10 dB less signal: the 20 dB pad's two padded runs differ by up to 0.38 dB.
 - **At 50 kHz, where mismatch matters least,** the pads still read 0.09–0.28 dB light in both setups, the 3 and 6 dB pads most. That points at the pads themselves; a DC resistance check would confirm it.
@@ -83,12 +143,12 @@ pip install -e .
 pytest
 python scripts/regrade.py thru data/2026-11-19 "thru_*.csv"   # re-grades saved sweeps; no hardware needed
 python scripts/plot_nov19.py                                  # redraws docs/nov19_pad_errors.png; no hardware needed
-python scripts/bench_nanovna.py thru_check 2 thru         # needs a NanoVNA-H on COM3 (or --port)
+python scripts/bench_nanovna.py thru_check 2 thru         # finds the NanoVNA-H's port itself (or --port COM6)
 python scripts/bench_nanovna.py pad_3db_run1 2 pad_3db
-python scripts/bench_tinysa.py vna_cw600 COM3 200 --lna off --atten-check   # needs a tinySA Ultra
+python scripts/bench_tinysa.py vna_cw600 200 --lna off --atten-check   # finds the tinySA's port itself
 ```
 
-The bench script's arguments are a label for the file name, the calibration slot to recall (0–4) and, optionally, a part from `config/limits.toml` to grade. `regrade.py` takes a part, a folder and a file pattern (quote it: on Mac and Linux the shell expands * before Python sees it). Each session starts with a graded thru check. The tinySA script takes a label, the tinySA's port and the fundamental in MHz; `--lna` records the LNA setting from the screen (keep it off for cabled signals), and `--atten-check` repeats each scan with 10 dB more attenuation.
+The bench script's arguments are a label for the file name, the calibration slot to recall (0–4) and, optionally, a part from `config/limits.toml` to grade. `regrade.py` takes a part, a folder and a file pattern (quote it: on Mac and Linux the shell expands * before Python sees it). Each session starts with a graded thru check. The tinySA script takes a label, optionally the tinySA's port (after the label) and the fundamental in MHz; `--lna` records the LNA setting from the screen (keep it off for cabled signals), and `--atten-check` repeats each scan with 10 dB more attenuation.
 
 Reading the multimeter takes its port's VISA name. Windows can give the meter a different COM number after a USB replug; `python -m serial.tools.list_ports` lists the current ones.
 
@@ -103,4 +163,4 @@ with OwonXDM1041("ASRL4::INSTR") as dmm:  # COM4; set the meter to resistance fi
 ## Next
 
 - A DC resistance check of the pads with the multimeter, as an independent measurement of their attenuation.
-- The bench script finding the NanoVNA's port by itself, by asking each candidate port's `info`.
+- L-I-V sweeps of a laser diode: a source-measure unit drives it and measures its current and voltage while the multimeter reads a photodiode.
