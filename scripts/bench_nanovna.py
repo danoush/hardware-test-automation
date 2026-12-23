@@ -10,10 +10,16 @@ grading fails.
 
 The recalled slot must hold the calibration config/calibrations.toml expects
 for it, or nothing is measured: the status flags can't tell calibrations apart.
-On a slot with a new or changed calibration, only the verification part (the
-thru) is measured, to vet it; if it passes, the script prints the entry to add.
-The port defaults to COM3, and the driver refuses anything there that isn't a
-NanoVNA-H (the tinySA gets COM3 when it's plugged in first).
+On a slot with a new or changed calibration, or one the config marks
+verified = false (the factory calibration in slot 0), only the verification
+part (the thru) is measured, to vet it; if it passes, the script prints the
+entry to add.
+
+Without --port, the script finds the NanoVNA-H itself: it asks every port with
+the NanoVNA's and tinySA's shared USB ID for "info" (core/serial_shell.py's
+find_port), so it doesn't matter which one Windows gave COM3. With --port, it
+uses that port, and the driver still refuses anything there that isn't a
+NanoVNA-H.
 
 main() takes the analyzer and the repo folder as arguments, so
 tests/test_bench_nanovna.py can run it against replies captured from ours.
@@ -37,6 +43,7 @@ from core.calibration import (
 )
 from core.nanovna import NanoVNA, missing_cal_flags
 from core.provenance import code_version, config_fingerprint
+from core.serial_shell import find_port, shell_ports
 from core.sweep_file import save_sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -64,18 +71,29 @@ def calibration_check(
 
     Returns:
         What the sweep's file records as cal_check: "expected" when the
-        fingerprint matches the slot's entry in config/calibrations.toml;
-        "new" (the slot has no entry) or "changed" (it holds something else)
-        when `part` is the verification part, which may be measured to vet
-        the calibration.
+        fingerprint matches the slot's entry in config/calibrations.toml.
+        When `part` is the verification part, which may be measured to vet
+        the calibration, also "new" (the slot has no entry), "changed" (it
+        holds something else) or "unverified" (it holds its entry's
+        calibration, which the entry marks verified = false).
 
     Raises:
         SystemExit: for any other part, or no part, on a calibration that
-            isn't the slot's expected one. Nothing has been measured yet.
+            isn't the slot's expected one or is marked unverified. Nothing has
+            been measured yet.
     """
     expected = cal_config.slots.get(slot)
+    verify = cal_config.verification_part
     if expected is not None and fingerprint == expected.fingerprint:
-        return "expected"
+        if expected.verified:
+            return "expected"
+        if part == verify:
+            return "unverified"
+        raise SystemExit(
+            f"Refusing to measure: slot {slot} holds its listed calibration "
+            f"{fingerprint} ({expected.note}), but config/calibrations.toml marks it "
+            f"verified = false, so only the {verify} may be measured on it"
+        )
     if expected is None:
         status = "new"
         problem = f"slot {slot} has no entry in config/calibrations.toml"
@@ -84,7 +102,6 @@ def calibration_check(
         problem = (
             f"config/calibrations.toml expects {expected.fingerprint} ({expected.note})"
         )
-    verify = cal_config.verification_part
     if part == verify:
         return status
     raise SystemExit(
@@ -97,14 +114,15 @@ def calibration_check(
 def vetting_advice(
     slot: int, fingerprint: str, cal_check: str, part: str, passed: bool
 ) -> str:
-    """What to do after the verification part was measured on a new or
-    changed calibration: record it if the part passed, recalibrate if not."""
+    """What to do after the verification part was measured on a new, changed
+    or unverified calibration: record it if the part passed, recalibrate if
+    not."""
     if not passed:
         return (
             f"The {part} failed on slot {slot}'s {cal_check} calibration: "
             "recalibrate the slot, then check it again."
         )
-    replacing = f", in place of slot {slot}'s entry" if cal_check == "changed" else ""
+    replacing = f", in place of slot {slot}'s entry" if cal_check != "new" else ""
     return (
         f"The {part} passed on slot {slot}'s {cal_check} calibration. To measure "
         f"other parts on it, put this in config/calibrations.toml{replacing}:\n\n"
@@ -118,8 +136,10 @@ def main(
     argv: Sequence[str] | None = None,
     open_vna: Callable[[str], NanoVNA] = NanoVNA,
     repo_root: Path = REPO_ROOT,
+    list_ports: Callable[[], list[str]] = shell_ports,
 ) -> None:
-    """Run one sweep. Tests pass in a fake NanoVNA and a temporary folder."""
+    """Run one sweep. Tests pass in a fake NanoVNA, a temporary folder and
+    the ports to search."""
     parser = argparse.ArgumentParser(description="Run NanoVNA bench sweep.")
     parser.add_argument("label", help="Test or measurement name (e.g., thru_check)")
     parser.add_argument(
@@ -137,9 +157,9 @@ def main(
     )
     parser.add_argument(
         "--port",
-        default="COM3",
-        help="Serial port (default COM3; with the tinySA plugged in first, "
-        "the NanoVNA gets another number)",
+        default=None,
+        help="Serial port, e.g. COM6 (default: find the NanoVNA-H by asking "
+        "each NanoVNA/tinySA USB port for 'info')",
     )
     args = parser.parse_args(argv)
     label = args.label
@@ -155,7 +175,12 @@ def main(
         config = load_limits()
         limits = part_limits(config, part)
 
-    with open_vna(args.port) as vna:
+    port = args.port
+    if port is None:
+        port = find_port(open_vna, list_ports(), "NanoVNA-H")
+        print(f"Found the NanoVNA-H on {port}")
+
+    with open_vna(port) as vna:
         try:
             recall_reply = vna._query(f"recall {slot}")
             if recall_reply:
@@ -214,6 +239,7 @@ def main(
             metadata = {
                 "label": label,
                 "slot": str(slot),
+                "port": port,
                 "cal_status": cal_status,
                 "firmware_version": firmware_version,
                 "time": measurement_time.isoformat(timespec="seconds"),

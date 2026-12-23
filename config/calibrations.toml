@@ -7,12 +7,19 @@
 # exception is the verification part: on a slot with a new or changed
 # calibration it still measures that part, so a check can vet the
 # calibration, and if the check passes it prints the entry to put here.
+#
+# verified = false marks a calibration that is known but failed that check:
+# a change to its slot is still caught, and only the verification part is
+# measured on it. Left out, verified is true.
 
 verification_part = "thru"
 
 [nanovna.slots.0]
 fingerprint = "7b0741b17163"
 note = "factory calibration, loads at power-on"
+# The thru fails on it: +0.26 dB at 396 MHz on Dec 16, against 0 +/- 0.15 dB
+# from 50 kHz to 676 MHz (and -0.43 dB at 900 MHz).
+verified = false
 
 [nanovna.slots.2]
 fingerprint = "0ae4dddd085c"

@@ -1,9 +1,14 @@
 """Measure a signal's harmonics with the tinySA, saving every raw scan.
 
 Usage:
-    python scripts/bench_tinysa.py <label> <port> <fundamental_mhz> --lna off
+    python scripts/bench_tinysa.py <label> [port] <fundamental_mhz> --lna off
         [--atten-check] [--harmonics 7] [--atten-db 10] [--rbw-khz 30]
         [--span-mhz 2] [--points 201]
+
+Without a port, the script finds the tinySA itself: it asks every port with
+the tinySA's and NanoVNA's shared USB ID for "info" (core/serial_shell.py's
+find_port). With a port, it uses that one, and the driver still refuses
+anything there that isn't a tinySA Ultra.
 
 For each harmonic n = 1 .. --harmonics, scan a narrow window (--span-mhz wide,
 --points points) centered on n times the fundamental. Each scan is saved to
@@ -39,6 +44,7 @@ from analytics.harmonics import (
 from core.calibration import save_calibration
 from core.provenance import code_version
 from core.scan_file import save_scan
+from core.serial_shell import find_port, shell_ports
 from core.spectrum_analyzer import SpectrumAnalyzer, SpectrumScan
 from core.tinysa import EXT_GAIN_RANGE_DB, MAX_ATTENUATION_DB, TinySA
 
@@ -53,11 +59,19 @@ def main(
     argv: Sequence[str] | None = None,
     open_analyzer: Callable[[str], SpectrumAnalyzer] = TinySA,
     data_root: Path = REPO_ROOT / "data",
+    list_ports: Callable[[], list[str]] = shell_ports,
 ) -> None:
-    """Run the measurement. Tests pass in a fake analyzer and a temporary folder."""
+    """Run the measurement. Tests pass in a fake analyzer, a temporary folder
+    and the ports to search."""
     parser = argparse.ArgumentParser(description="Measure harmonics with the tinySA.")
     parser.add_argument("label", help="name for this run, e.g. vna_cw600")
-    parser.add_argument("port", help="the tinySA's serial port, e.g. COM3")
+    parser.add_argument(
+        "port",
+        nargs="?",
+        default=None,
+        help="the tinySA's serial port, e.g. COM3 (default: find it by asking "
+        "each NanoVNA/tinySA USB port for 'info')",
+    )
     parser.add_argument(
         "fundamental_mhz", type=float, help="the signal's fundamental in MHz, e.g. 200"
     )
@@ -145,7 +159,11 @@ def main(
     # (attenuation_db, harmonic) -> scan
     scans: dict[tuple[int, int], SpectrumScan] = {}
     version = code_version(REPO_ROOT)
-    with open_analyzer(args.port) as analyzer:
+    port = args.port
+    if port is None:
+        port = find_port(open_analyzer, list_ports(), "tinySA Ultra")
+        print(f"Found the tinySA Ultra on {port}")
+    with open_analyzer(port) as analyzer:
         instrument = analyzer.identify()
         print(instrument)
         analyzer.set_external_gain(args.ext_gain_db)
@@ -177,7 +195,7 @@ def main(
                     "label": args.label,
                     "time": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "instrument": instrument,
-                    "port": args.port,
+                    "port": port,
                     "fundamental_hz": f"{fundamental_hz:.0f}",
                     "harmonic": str(harmonic),
                     "start_hz": str(start_hz),

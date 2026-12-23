@@ -342,3 +342,58 @@ def test_without_a_trustworthy_fundamental_no_harmonic_gets_a_verdict(tmp_path):
         "no reference",
         "no reference",
     ]
+
+
+# ---------- the port ----------
+
+
+class OtherInstrument(FakeAnalyzer):
+    """Refuses to connect, as the tinySA driver's identity check does with a
+    NanoVNA on the port (its message, with our NanoVNA's "info")."""
+
+    def __init__(self, port):
+        super().__init__({}, fundamental_hz=200e6)
+        self.port = port
+
+    def connect(self):
+        raise ConnectionError(
+            f"{self.port} isn't a tinySA Ultra: 'info' starts with 'Board: NanoVNA-H'"
+        )
+
+
+def test_without_a_port_it_finds_the_tinysa_and_records_its_port(tmp_path, capsys):
+    # The NanoVNA went in first and got COM3; the tinySA is on COM6.
+    opened = []
+
+    def open_analyzer(port):
+        opened.append(port)
+        if port == "COM3":
+            return OtherInstrument(port)
+        return FakeAnalyzer({1: -11.9, 2: -47.5}, fundamental_hz=200e6)
+
+    main(
+        ["vna_cw600", "200", "--lna", "off", "--harmonics", "2"],
+        open_analyzer=open_analyzer,
+        data_root=tmp_path,
+        list_ports=lambda: ["COM3", "COM6"],
+    )
+    assert "Found the tinySA Ultra on COM6" in capsys.readouterr().out
+    assert opened == ["COM3", "COM6", "COM6"]  # the search, then the run
+    scan_files = sorted(tmp_path.glob("20*/vna_cw600_*/h*.csv"))
+    assert [path.name for path in scan_files] == ["h1_att10db.csv", "h2_att10db.csv"]
+    for scan_file in scan_files:
+        assert load_scan(scan_file)[1]["port"] == "COM6"
+
+
+def test_a_port_on_the_command_line_skips_the_search(tmp_path):
+    def must_not_search():
+        raise AssertionError("the ports were searched")
+
+    main(
+        ["vna_cw600", "COM_TEST", "200", "--lna", "off", "--harmonics", "1"],
+        open_analyzer=lambda port: FakeAnalyzer({1: -11.9}, fundamental_hz=200e6),
+        data_root=tmp_path,
+        list_ports=must_not_search,
+    )
+    (scan_file,) = tmp_path.glob("20*/vna_cw600_*/h1_att10db.csv")
+    assert load_scan(scan_file)[1]["port"] == "COM_TEST"

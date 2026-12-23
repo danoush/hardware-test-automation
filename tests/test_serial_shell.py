@@ -1,21 +1,28 @@
 """Tests for core/serial_shell.py.
 
 The tinySA replies below are real bytes captured from our tinySA Ultra+ ZS406
-on Dec 11, 2026; the NanoVNA's empty-command reply comes from
-tests/test_nanovna.py. The out-of-step, no-prompt and slow replies are made up
-to exercise the error paths.
+on Dec 11, 2026; the NanoVNA's come from tests/test_nanovna.py and its Dec 14
+capture (tests/fixtures/nanovna_shell.txt). The out-of-step, no-prompt and slow
+replies, and the port listings, are made up to exercise the error paths.
 """
+
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import serial
-from serial_fakes import FakeSerial, LateFakeSerial, factory_for
+from serial_fakes import FakeSerial, LateFakeSerial, factory_for, replies_from_capture
 
+from core.nanovna import NanoVNA
 from core.serial_shell import (
     SerialShell,
     SyncError,
     UnknownCommandError,
+    find_port,
+    shell_ports,
     what_arrived,
 )
+from core.tinysa import TinySA
 
 TINYSA_WAKE_REPLY = b"\r\n(null)?\r\nch> "  # tinySA, empty command
 NANOVNA_WAKE_REPLY = b"\r\nch> "  # NanoVNA, empty command
@@ -188,3 +195,98 @@ def test_wait_for_prompt_before_open_raises():
     )
     with pytest.raises(ConnectionError):
         shell.wait_for_prompt()
+
+
+# ---------- finding an instrument's port ----------
+
+NANOVNA_SHELL = replies_from_capture(
+    Path(__file__).parent / "fixtures" / "nanovna_shell.txt"
+)
+NANOVNA = {b"\r": NANOVNA_SHELL[b"\r"], b"info\r": NANOVNA_SHELL[b"info\r"]}
+TINYSA = {
+    b"\r": TINYSA_WAKE_REPLY,
+    b"info\r": b"info\r\ntinySA ULTRA+ ZS406\r\n2019-2024 Copyright @Erik Kaashoek\r\n"
+    b"ch> ",
+}
+
+
+def listed(*ports):
+    """A fake comports(): (device, USB vendor ID, product ID) for each port."""
+    return lambda: [SimpleNamespace(device=d, vid=v, pid=p) for d, v, p in ports]
+
+
+def test_shell_ports_keeps_the_nanovna_and_tinysa_id_in_port_number_order():
+    comports = listed(
+        ("COM10", 0x0483, 0x5740),
+        ("COM4", 0x1A86, 0x7523),  # the OWON's CH340 serial chip
+        ("COM1", None, None),  # a port with no USB IDs
+        ("COM3", 0x0483, 0x5740),
+    )
+    assert shell_ports(comports) == ["COM3", "COM10"]
+
+
+def opener(driver, replies_by_port):
+    """open_instrument for find_port: the driver on a fresh fake per port.
+    Returns it and {port: its fake}, to check what each port was sent."""
+    fakes = {}
+
+    def open_instrument(port):
+        fakes[port] = FakeSerial(replies_by_port[port])
+        return driver(port, timeout_s=1.0, serial_factory=factory_for(fakes[port]))
+
+    return open_instrument, fakes
+
+
+@pytest.mark.parametrize(
+    "driver, name, instrument_port",
+    [(NanoVNA, "NanoVNA-H", "COM6"), (TinySA, "tinySA Ultra", "COM3")],
+)
+def test_each_driver_finds_its_own_instrument_and_the_other_sees_only_info(
+    driver, name, instrument_port
+):
+    # Dec 22's setup: the tinySA went in first and got COM3, the NanoVNA COM6.
+    open_instrument, fakes = opener(driver, {"COM3": TINYSA, "COM6": NANOVNA})
+    assert find_port(open_instrument, ["COM3", "COM6"], name) == instrument_port
+    for fake in fakes.values():
+        assert fake.written == [b"\r", b"info\r"]  # an empty command and info
+        assert not fake.is_open  # nothing left locked
+
+
+def test_two_of_the_same_instrument_are_refused():
+    open_instrument, _ = opener(NanoVNA, {"COM3": NANOVNA, "COM6": NANOVNA})
+    with pytest.raises(ConnectionError) as stop:
+        find_port(open_instrument, ["COM3", "COM6"], "NanoVNA-H")
+    assert str(stop.value).startswith("More than one NanoVNA-H (COM3, COM6)")
+
+
+def test_when_nothing_matches_it_says_what_each_port_answered():
+    def refuse_to_open(*args, **kwargs):  # like a port another program holds
+        raise serial.SerialException("could not open port 'COM7'")
+
+    factories = {
+        "COM3": factory_for(FakeSerial(TINYSA)),
+        "COM7": refuse_to_open,
+        "COM8": factory_for(FakeSerial({b"\r": b""})),  # no shell answers
+    }
+
+    def open_instrument(port):
+        return NanoVNA(port, timeout_s=1.0, serial_factory=factories[port])
+
+    with pytest.raises(ConnectionError) as stop:
+        find_port(open_instrument, ["COM3", "COM7", "COM8"], "NanoVNA-H")
+    assert str(stop.value) == (
+        "No NanoVNA-H on any of these ports:\n"
+        "  COM3: COM3 isn't a NanoVNA-H: 'info' starts with 'tinySA ULTRA+ ZS406'\n"
+        "  COM7: Can't open COM7: could not open port 'COM7'\n"
+        "  COM8: No shell prompt on COM8: No prompt within 1.0 s after '' on COM8: "
+        "nothing arrived, not even the echo\n"
+        "If it's plugged in, another program may have its port open."
+    )
+
+
+def test_with_no_ports_it_asks_whether_the_instrument_is_plugged_in():
+    def must_not_open(port):
+        raise AssertionError("a port was opened")
+
+    with pytest.raises(ConnectionError, match="USB ID 0483:5740 .* plugged in"):
+        find_port(must_not_open, [], "NanoVNA-H")

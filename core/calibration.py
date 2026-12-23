@@ -90,11 +90,14 @@ def save_calibration(path: Path, text: str) -> bool:
 
 @dataclass(frozen=True)
 class ExpectedCalibration:
-    """The calibration a slot should hold: its fingerprint, and a note saying
-    what it is (where it was calibrated, when)."""
+    """The calibration a slot should hold: its fingerprint, a note saying
+    what it is (where it was calibrated, when), and whether it passed the
+    verification part's check. An unverified calibration is known, so a change
+    to it is still caught, but only the verification part is measured on it."""
 
     fingerprint: str
     note: str
+    verified: bool = True
 
 
 @dataclass(frozen=True)
@@ -121,7 +124,9 @@ def parse_calibration_config(config: dict) -> CalibrationConfig:
         fingerprint = "0ae4dddd085c"
         note = "SOLT at the cable ends, 50 kHz to 900 MHz, Nov 19"
 
-    The note is optional; other keys are ignored.
+    The note is optional; other keys are ignored. `verified = false` marks a
+    calibration that failed the verification part's check (verified is true
+    when left out, since an entry is added after the check passes).
 
     Raises:
         ValueError: for the first problem found: no verification_part, a slot
@@ -156,7 +161,12 @@ def parse_calibration_config(config: dict) -> CalibrationConfig:
         note = table.get("note", "")
         if not isinstance(note, str):
             raise ValueError(f"Slot {name}'s note must be text")
-        slots[int(name)] = ExpectedCalibration(fingerprint, note)
+        verified = table.get("verified", True)
+        if not isinstance(verified, bool):
+            raise ValueError(
+                f"Slot {name}'s verified must be true or false, got {verified!r}"
+            )
+        slots[int(name)] = ExpectedCalibration(fingerprint, note, verified)
     return CalibrationConfig(verification_part=part, slots=slots)
 
 

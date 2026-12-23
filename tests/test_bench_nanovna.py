@@ -5,6 +5,10 @@ slot2.txt and _slot0.txt, captured Dec 15; nanovna_shell.txt for "info",
 captured Dec 14). The sweep rows are SIMULATED,
 built here: a thru at a chosen S21, because these tests check the script's
 steps (refusals, grading, saving), not the analyzer's numbers.
+
+Most tests run main() without --port on one fake NanoVNA, so the port search
+is stubbed out to answer COM3 (the fixture below). The tests under "the port"
+put the real search back.
 """
 
 from pathlib import Path
@@ -14,6 +18,7 @@ import pytest
 from serial_fakes import FakeSerial, factory_for, replies_from_capture
 
 from analytics.limits import attenuator_limits, load_limits
+from core import serial_shell
 from core.nanovna import NanoVNA
 from core.provenance import config_fingerprint
 from core.sweep_file import load_sweep
@@ -28,6 +33,22 @@ SLOT2_FINGERPRINT = "0ae4dddd085c"
 SLOT0_FINGERPRINT = "7b0741b17163"
 SCAN = b"scan 50000 900000000 101 0b111\r"
 RESUME = b"resume\r"
+# Our tinySA's real replies to an empty command and "info" (Dec 11 capture,
+# tests/test_serial_shell.py and tests/test_tinysa.py).
+TINYSA_WAKE_REPLY = b"\r\n(null)?\r\nch> "
+TINYSA_INFO_REPLY = (
+    b"info\r\ntinySA ULTRA+ ZS406\r\n2019-2024 Copyright @Erik Kaashoek\r\nch> "
+)
+TINYSA = {b"\r": TINYSA_WAKE_REPLY, INFO: TINYSA_INFO_REPLY}  # nothing else known
+
+
+@pytest.fixture(autouse=True)
+def skip_the_port_search(monkeypatch):
+    """Answer COM3 for the port search without opening anything, so a test's
+    one fake NanoVNA sees only the run itself."""
+    monkeypatch.setattr(
+        "scripts.bench_nanovna.find_port", lambda open_vna, ports, name: "COM3"
+    )
 
 
 def simulated_scan(s21_db_at=None):
@@ -389,6 +410,55 @@ def test_the_expected_calibration_is_named_and_recorded(tmp_path, capsys):
     assert load_sweep(sweep_file)[1]["cal_check"] == "expected"
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [["pad_check", "0", "pad_3db"], ["lpf_check", "0", "vlf120"], ["open_ports", "0"]],
+)
+def test_nothing_but_the_thru_runs_on_the_unverified_factory_calibration(
+    tmp_path, argv
+):
+    # config/calibrations.toml lists slot 0's factory calibration with
+    # verified = false: it fails the thru (Dec 16: +0.26 dB at 396 MHz).
+    message, fake = run_refused(argv, nanovna_replies(SLOT0, 0), tmp_path)
+    assert message == (
+        f"Refusing to measure: slot 0 holds its listed calibration "
+        f"{SLOT0_FINGERPRINT} (factory calibration, loads at power-on), but "
+        "config/calibrations.toml marks it verified = false, so only the thru "
+        "may be measured on it"
+    )
+    assert SCAN not in fake.written  # never measured
+    assert fake.written[-1] == RESUME
+    assert not (tmp_path / "data").exists()
+
+
+def test_the_thru_on_the_unverified_calibration_is_recorded_as_unverified(
+    tmp_path, capsys
+):
+    scan = simulated_scan({np.linspace(50e3, 900e6, 101)[45]: 0.29})
+    run(["factory", "0", "thru"], nanovna_replies(SLOT0, 0, scan), tmp_path)
+    out = capsys.readouterr().out
+    assert "Slot 0's calibration is unverified: measuring the thru to vet it" in out
+    assert (
+        "The thru failed on slot 0's unverified calibration: recalibrate the "
+        "slot, then check it again."
+    ) in out
+    (sweep_file,) = tmp_path.glob("data/20*/factory_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert (metadata["cal_check"], metadata["result"]) == ("unverified", "FAIL")
+
+
+def test_an_unverified_calibration_that_passes_can_be_marked_verified(tmp_path, capsys):
+    # Made up: slot 0's terms with a perfect simulated thru.
+    run(["factory", "0", "thru"], nanovna_replies(SLOT0, 0), tmp_path)
+    out = capsys.readouterr().out
+    assert (
+        "The thru passed on slot 0's unverified calibration. To measure other "
+        "parts on it, put this in config/calibrations.toml, in place of slot "
+        f'0\'s entry:\n\n[nanovna.slots.0]\nfingerprint = "{SLOT0_FINGERPRINT}"\n'
+    ) in out
+    assert "verified = false" not in out.split("[nanovna.slots.0]")[1]
+
+
 def test_a_bad_calibration_config_stops_before_the_port_opens(tmp_path, monkeypatch):
     def bad_config():
         raise ValueError("Slot 2's fingerprint must be 12 lowercase hex digits")
@@ -404,32 +474,89 @@ def test_a_bad_calibration_config_stops_before_the_port_opens(tmp_path, monkeypa
 # ---------- the port ----------
 
 
-@pytest.mark.parametrize(
-    "argv_tail, port", [([], "COM3"), (["--port", "COM6"], "COM6")]
-)
-def test_the_port_defaults_to_com3_and_can_be_chosen(tmp_path, argv_tail, port):
+def test_without_a_port_it_finds_the_nanovna_and_records_its_port(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setattr("scripts.bench_nanovna.find_port", serial_shell.find_port)
+    # The tinySA went in first and got COM3, so the NanoVNA is on COM6, as on
+    # Dec 22. Every opening gets a fresh fake, so each one's commands show.
+    replies = {"COM3": TINYSA, "COM6": nanovna_replies(SLOT2, 2)}
+    opened = []  # (port, its fake), one per opening, in order
+
+    def open_vna(port):
+        fake = FakeSerial(replies[port])
+        opened.append((port, fake))
+        return NanoVNA(port, serial_factory=factory_for(fake))
+
+    main(
+        ["thru_check", "2", "thru"],
+        open_vna=open_vna,
+        repo_root=tmp_path,
+        list_ports=lambda: ["COM3", "COM6"],
+    )
+    assert "Found the NanoVNA-H on COM6" in capsys.readouterr().out
+    assert [port for port, _ in opened] == ["COM3", "COM6", "COM6"]
+    (_, tinysa_fake), (_, probe), (_, run_fake) = opened
+    assert tinysa_fake.written == [b"\r", INFO]  # the tinySA saw nothing else
+    assert probe.written == [b"\r", INFO] and not probe.is_open
+    assert run_fake.written[:3] == [b"\r", INFO, b"recall 2\r"]
+    assert run_fake.written[-1] == RESUME
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert (metadata["port"], metadata["result"]) == ("COM6", "PASS")
+
+
+def test_a_port_on_the_command_line_skips_the_search(tmp_path):
     opened = []
-    fake = FakeSerial(nanovna_replies(SLOT2, 2))
 
-    def open_vna(name):
-        opened.append(name)
-        return NanoVNA(name, serial_factory=factory_for(fake))
+    def open_vna(port):
+        opened.append(port)
+        return NanoVNA(
+            port, serial_factory=factory_for(FakeSerial(nanovna_replies(SLOT2, 2)))
+        )
 
-    main(["thru_check", "2", "thru", *argv_tail], open_vna=open_vna, repo_root=tmp_path)
-    assert opened == [port]
+    def must_not_search():
+        raise AssertionError("the ports were searched")
+
+    main(
+        ["thru_check", "2", "thru", "--port", "COM6"],
+        open_vna=open_vna,
+        repo_root=tmp_path,
+        list_ports=must_not_search,
+    )
+    assert opened == ["COM6"]
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    assert load_sweep(sweep_file)[1]["port"] == "COM6"
+
+
+def test_with_no_nanovna_found_nothing_is_measured(tmp_path, monkeypatch):
+    monkeypatch.setattr("scripts.bench_nanovna.find_port", serial_shell.find_port)
+    fake = FakeSerial(TINYSA)
+    with pytest.raises(ConnectionError) as stop:
+        main(
+            ["thru_check", "2", "thru"],
+            open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+            repo_root=tmp_path,
+            list_ports=lambda: ["COM3"],
+        )
+    assert str(stop.value) == (
+        "No NanoVNA-H on any of these ports:\n"
+        "  COM3: COM3 isn't a NanoVNA-H: 'info' starts with 'tinySA ULTRA+ ZS406'\n"
+        "If it's plugged in, another program may have its port open."
+    )
+    assert fake.written == [b"\r", INFO]
+    assert not (tmp_path / "data").exists()
 
 
 def test_a_tinysa_on_the_port_gets_nothing_but_info(tmp_path):
     # Our tinySA's real "info". Before Dec 22 the script's first command was
     # "recall 2", which would have reached the tinySA.
     replies = nanovna_replies(SLOT2, 2)
-    replies[INFO] = (
-        b"info\r\ntinySA ULTRA+ ZS406\r\n2019-2024 Copyright @Erik Kaashoek\r\nch> "
-    )
+    replies[INFO] = TINYSA_INFO_REPLY
     fake = FakeSerial(replies)
     with pytest.raises(ConnectionError, match="COM3 isn't a NanoVNA-H"):
         main(
-            ["thru_check", "2", "thru"],
+            ["thru_check", "2", "thru", "--port", "COM3"],
             open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
             repo_root=tmp_path,
         )

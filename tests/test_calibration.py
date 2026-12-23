@@ -84,6 +84,21 @@ def test_the_repos_config_expects_the_factory_and_cable_end_calibrations():
     assert all(entry.note for entry in config.slots.values())
 
 
+def test_the_repos_config_marks_the_factory_calibration_unverified():
+    # It fails the thru (Dec 16: +0.26 dB at 396 MHz), so only the thru runs on it.
+    config = load_calibration_config()
+    assert {slot: entry.verified for slot, entry in config.slots.items()} == {
+        0: False,
+        2: True,
+    }
+
+
+@pytest.mark.parametrize("table, verified", [({}, True), ({"verified": False}, False)])
+def test_verified_is_true_unless_set_to_false(table, verified):
+    config = parse_calibration_config(slot_config(fingerprint="0ae4dddd085c", **table))
+    assert config.slots[2].verified is verified
+
+
 def test_a_note_is_optional_and_other_keys_are_ignored():
     config = parse_calibration_config(
         {
@@ -136,6 +151,9 @@ def slot_config(slot="2", **table):
         (slot_config(fingerprint="0ae4dddd085g"), "12 lowercase hex"),  # not hex
         (slot_config(fingerprint=123456789012), "got 123456789012"),  # a number
         (slot_config(fingerprint="0ae4dddd085c", note=5), "note must be text"),
+        # TOML's false, not a word or a number standing in for it
+        (slot_config(fingerprint="0ae4dddd085c", verified="no"), "true or false"),
+        (slot_config(fingerprint="0ae4dddd085c", verified=0), "got 0"),
     ],
 )
 def test_a_bad_calibration_config_is_refused(config, message):

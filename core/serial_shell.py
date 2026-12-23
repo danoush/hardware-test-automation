@@ -17,11 +17,24 @@ ZS406, firmware tinySA4_v1.4-217, Dec 11, 2026):
 
 Both instruments print the same prompt, so the prompt alone can't tell them
 apart. Each driver checks the instrument's identity after opening the port.
+
+They also report the same USB vendor and product IDs and serial number, so
+Windows hands out COM numbers by plug-in order and socket, and either one can
+be COM3. find_port() asks each candidate port, through the driver's own
+identity check, which instrument is there.
 """
 
+import re
+from collections.abc import Callable, Iterable
+
 import serial
+from serial.tools import list_ports
 
 PROMPT = b"ch> "
+# The USB vendor and product IDs our NanoVNA-H and tinySA both report
+# (STMicroelectronics' virtual COM port, 0483:5740; checked Dec 15 with
+# `python -m serial.tools.list_ports -v`). They narrow the search to those two.
+SHELL_USB_ID = (0x0483, 0x5740)
 
 
 class SyncError(ConnectionError):
@@ -186,3 +199,71 @@ def what_arrived(raw: bytes, command: str) -> str:
 def _more_lines(count: int) -> str:
     """ "1 more line", "2 more lines" and so on."""
     return f"{count} more line" if count == 1 else f"{count} more lines"
+
+
+def shell_ports(comports: Callable[[], Iterable] = list_ports.comports) -> list[str]:
+    """The serial ports whose USB IDs are SHELL_USB_ID, COM3 before COM10.
+
+    Args:
+        comports: Lists the serial ports. Normal code leaves the default,
+            pyserial's serial.tools.list_ports.comports; tests pass in a fake.
+    """
+    ports = [port.device for port in comports() if (port.vid, port.pid) == SHELL_USB_ID]
+    return sorted(ports, key=_port_order)
+
+
+def _port_order(name: str) -> tuple[str, int]:
+    """Sort by the number at the end, so "COM3" comes before "COM10"."""
+    match = re.fullmatch(r"(.*?)(\d+)", name)
+    return (match[1], int(match[2])) if match else (name, -1)
+
+
+def find_port(open_instrument: Callable, ports: Iterable[str], name: str) -> str:
+    """Return the one port among `ports` that holds the instrument.
+
+    Each port gets the driver's own connect(), the identity check, and if that
+    passes, close(). Both drivers' connect() sends only an empty command and
+    "info" before deciding, so an instrument of the other kind on one of the
+    ports sees nothing else. Every port is tried, even after a match, so a
+    second instrument of the same kind can't go unnoticed.
+
+    Args:
+        open_instrument: Makes an unconnected driver for a port, e.g. NanoVNA.
+        ports: The ports to try, e.g. shell_ports().
+        name: The instrument, for the messages, e.g. "NanoVNA-H".
+
+    Raises:
+        ConnectionError: if no port, or more than one, holds the instrument.
+            The message lists what each port answered, so a port can still be
+            chosen by hand.
+    """
+    ports = list(ports)
+    if not ports:
+        raise ConnectionError(
+            f"No {name} found: no serial port has the USB ID 0483:5740 that our "
+            "NanoVNA and tinySA report. Is it plugged in?"
+        )
+    found = []
+    answers = []
+    for port in ports:
+        instrument = open_instrument(port)
+        try:
+            instrument.connect()
+        except (ConnectionError, TimeoutError, UnknownCommandError) as err:
+            answers.append(f"  {port}: {err}")
+            continue
+        instrument.close()
+        found.append(port)
+        answers.append(f"  {port}: the {name}")
+    if len(found) == 1:
+        return found[0]
+    tried = "\n".join(answers)
+    if found:
+        raise ConnectionError(
+            f"More than one {name} ({', '.join(found)}); choose one with its "
+            f"port:\n{tried}"
+        )
+    raise ConnectionError(
+        f"No {name} on any of these ports:\n{tried}\n"
+        "If it's plugged in, another program may have its port open."
+    )
