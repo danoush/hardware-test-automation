@@ -1,0 +1,71 @@
+# Port-2 mismatch on the NanoVNA: model against measurement (Dec 24, 2026)
+
+A model of the NanoVNA's uncorrected port-2 mismatch, built from the error terms saved with the calibration and port 2's reflection from the thru checks, predicts the shape of the small pads' errors below 676 MHz (correlation 0.82–0.93 for the 1, 2 and 3 dB pads). Removing it offline roughly halves the 1 and 2 dB pads' error spread. It doesn't explain a second error: above 676 MHz the pads read light by an amount that grows with their attenuation, up to about 0.5 dB for the 20 dB pad, where the model predicts less than 0.1 dB. Data: the Nov 19 sweeps on slot 2 ([`../data/2026-11-19/NOTES.md`](../data/2026-11-19/NOTES.md)).
+
+## What the firmware corrects
+
+Read in DiSlord's NanoVNA-D source (main.c, the July 2026 version; not checked against the 1.2.50 tag):
+
+- **S11:** full one-port correction with directivity, source match and reflection tracking.
+- **S21:** response plus isolation only, S21a = (S21m − Ex) / (S21m_thru − Ex) (`apply_CH1_error_term`, `eterm_calc_et`). Nothing describes port 2's own reflection.
+- **Enhanced response:** an option (CAL menu) that also multiplies S21 by (1 − Es·S11a). Its flag is bit 10 of the calibration status, and the `cal` command prints only bits 0 to 8, so the bench script can't see it. The screen shows it as an E in the calibration column.
+
+Our slot 2 calibration has enhanced response off. The firmware works out its transmission term from the thru without that factor, so with the option on, a thru would read |1 − Es·EL| instead of 1: up to 0.175 dB off at 648 MHz on this calibration (simulated in the tests), a FAIL against the ±0.15 dB thru limit. Our thru checks show no such pattern: their correlation with it is −0.24 to +0.04 across ten checks from Nov 19 to Dec 23 (`tests/test_mismatch.py` checks the seven committed by Dec 22).
+
+## The model
+
+Port 1's source match Es is one of the five terms in every calibration record. Port 2's reflection EL is what port 1 sees with the thru connected, so it's a thru check's S11. The one-path flow graph then gives a matched, reciprocal part as
+
+S21a = S21 (1 − Es·EL) / (1 − Es·EL·S21²)
+
+No error on the thru, the most on a large attenuation: a bounce between the two ports that the thru calibration absorbed only for the thru. Multiplying by (1 − Es·S11a), as enhanced response does, and dividing by (1 − Es·EL) leaves S21 / (1 − EL·S22), only the part's own output match against port 2 (`analytics/mismatch.py`). Here |Es| is 0.12–0.23 and |EL| reaches 0.10 (−19.9 dB) at 603 MHz.
+
+## Below 676 MHz: the model follows the small pads
+
+Run 1 of each pad, errors as measured loss minus nominal (run 2 agrees: correlations within 0.05, spreads within 0.03 dB):
+
+| Pad | Model vs error (r) | Spread, as measured → corrected (dB) | Worst point, as measured → corrected (dB) |
+| --- | --- | --- | --- |
+| 1 dB | +0.92 | 0.200 → 0.108 | −0.208 → −0.152 |
+| 2 dB | +0.93 | 0.193 → 0.111 | −0.235 → −0.175 |
+| 3 dB | +0.83 | 0.182 → 0.164 | −0.359 → −0.342 |
+| 6 dB | +0.61 | 0.210 → 0.237 | −0.396 → −0.441 |
+| 10 dB | +0.57 | 0.226 → 0.279 | −0.224 → −0.288 |
+| 20 dB | +0.47 | 0.269 → 0.326 | −0.266 → −0.369 |
+
+The model predicts ±0.12–0.17 dB of ripple for every pad. For the 1 and 2 dB pads that's most of the error's shape, and removing it halves the spread. For the larger pads, removing it exposes the second error near 666–675 MHz, so their worst points get worse.
+
+## Above 676 MHz: a second error the model doesn't explain
+
+From 700 to 900 MHz (run 1; the 50 kHz error is the pad's own, since the bounce is negligible there):
+
+| Pad | Error at 50 kHz (dB) | Mean error, 700–900 MHz (dB) | Difference (dB) | Model predicts (dB) |
+| --- | --- | --- | --- | --- |
+| 1 dB | −0.122 | −0.163 | −0.04 | −0.058 to +0.113 |
+| 2 dB | −0.141 | −0.263 | −0.12 | −0.056 to +0.101 |
+| 3 dB | −0.259 | −0.444 | −0.19 | −0.054 to +0.092 |
+| 6 dB | −0.277 | −0.576 | −0.30 | −0.056 to +0.079 |
+| 10 dB | −0.097 | −0.475 | −0.38 | −0.070 to +0.076 |
+| 20 dB | −0.093 | −0.573 | −0.48 | −0.088 to +0.075 |
+
+The extra error grows with attenuation and the mismatch model can't produce it: with |EL| at most 0.09 from 700 to 900 MHz, the part's own match would have to be over 0.6 for 1/(1 − EL·S22) to reach 0.5 dB. Padding port 2 shrank this drop on Nov 19 (README, Bench results), but padding also lowered the receiver's signal by 10 dB. That points to a level-dependent receiver error: the thru calibrates at the highest level, and a weaker signal reads light if the receiver compresses at the top. Above 300 MHz the NanoVNA measures on its source's 3rd harmonic while the fundamental, about 11 dB stronger (Dec 9 tinySA session), also reaches the receiver. This is a hypothesis, not a finding.
+
+## What it means
+
+- Below 676 MHz, the uncorrected bounce is a large part of the station's error, and the saved calibration records are enough to model and remove it.
+- An uncertainty budget has to wait for the second error: leaving out a contributor of up to 0.5 dB would understate it.
+- The fingerprint covers the error terms, not the enhanced-response flag, which changes how S21 is corrected. A thru check would catch the flag being on (it would fail by about 0.17 dB).
+
+## Bench tests that would settle it
+
+1. Look for the E in the calibration column after recalling slot 2 (expected: none).
+2. Calibrate at the lowest drive level into a free slot, vet it with a thru check, and measure the 10 and 20 dB pads. If the drop above 676 MHz shrinks, the second error depends on level.
+
+## Reproduce
+
+```powershell
+python scripts/mismatch_check.py pad_1db data/2026-11-19 "pad_1db_run*.csv" --thru "thru_1[23]*.csv" --calibration data/calibrations/nanovna_0ae4dddd085c.csv
+python scripts/mismatch_check.py pad_20db data/2026-11-19 "pad_20db_run*.csv" --thru "thru_1[23]*.csv" --calibration data/calibrations/nanovna_0ae4dddd085c.csv --band 700e6 900e6
+```
+
+The thru pattern picks the four passing checks between 12:05 and 13:03 (the disconnected 12:03 run fails the thru limits and is skipped). The Nov 19 files predate fingerprints, so the script matches them to the calibration by slot, and says so. Limits of the analysis: the pads' output match S22 wasn't measured, EL assumes the zero-length thru we use, and the 50 kHz value assumes each pad's own error doesn't change with frequency.

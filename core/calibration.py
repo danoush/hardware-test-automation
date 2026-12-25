@@ -89,6 +89,84 @@ def save_calibration(path: Path, text: str) -> bool:
 
 
 @dataclass(frozen=True)
+class NanoVNACalibrationRecord:
+    """A NanoVNA calibration read back from data/calibrations/.
+
+    Attributes:
+        frequency_hz: the calibration's points.
+        terms: {name: complex array}, in the file's column order. The NanoVNA's
+            are directivity, source_match, reflection_tracking,
+            transmission_tracking and isolation; the firmware stores
+            transmission_tracking inverted (1 / Et).
+        metadata: the "# key: value" lines, e.g. cal_fingerprint and slot.
+    """
+
+    frequency_hz: np.ndarray
+    terms: dict[str, np.ndarray]
+    metadata: dict[str, str]
+
+
+def load_nanovna_calibration(path: Path) -> NanoVNACalibrationRecord:
+    """Read a NanoVNA calibration record and check it against its fingerprint.
+
+    The numbers are saved at full precision, so hashing them again the way the
+    driver did (the frequencies, then each term's name, real and imaginary
+    parts) must give the cal_fingerprint in the header. A file whose numbers
+    were edited or damaged doesn't.
+
+    Raises:
+        ValueError: if the header has no cal_fingerprint, the columns aren't
+            frequency_hz followed by <name>_re, <name>_im pairs, or the numbers
+            don't give the recorded fingerprint.
+    """
+    metadata: dict[str, str] = {}
+    columns: list[str] = []
+    with path.open(encoding="utf-8") as file:
+        for line in file:
+            if not line.startswith("# "):
+                break
+            comment = line[2:].rstrip("\r\n")
+            if ": " in comment:
+                key, value = comment.split(": ", 1)
+                metadata[key] = value
+            else:
+                columns = comment.split(",")
+                break
+    if "cal_fingerprint" not in metadata:
+        raise ValueError(f"{path.name} has no cal_fingerprint line")
+    pairs = columns[1:]
+    names = [column.removesuffix("_re") for column in pairs[::2]]
+    if (
+        columns[:1] != ["frequency_hz"]
+        or len(pairs) % 2
+        or pairs != [f"{name}{part}" for name in names for part in ("_re", "_im")]
+    ):
+        raise ValueError(
+            f"{path.name} isn't a calibration record: expected frequency_hz, then "
+            "<name>_re,<name>_im pairs"
+        )
+    data = np.loadtxt(path, delimiter=",", comments="#", ndmin=2)
+    if data.shape[1] != len(columns):
+        raise ValueError(
+            f"{path.name}: {len(columns)} columns named, {data.shape[1]} found"
+        )
+    frequency_hz = data[:, 0]
+    terms = {
+        name: data[:, 1 + 2 * i] + 1j * data[:, 2 + 2 * i]
+        for i, name in enumerate(names)
+    }
+    parts: list[str | np.ndarray] = [frequency_hz]
+    for name in names:
+        parts += [name, terms[name].real, terms[name].imag]
+    if fingerprint_of(*parts) != metadata["cal_fingerprint"]:
+        raise ValueError(
+            f"{path.name}: its numbers don't give its fingerprint "
+            f"{metadata['cal_fingerprint']}, so the file was changed"
+        )
+    return NanoVNACalibrationRecord(frequency_hz, terms, metadata)
+
+
+@dataclass(frozen=True)
 class ExpectedCalibration:
     """The calibration a slot should hold: its fingerprint, a note saying
     what it is (where it was calibrated, when), and whether it passed the
