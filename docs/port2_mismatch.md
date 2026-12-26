@@ -1,6 +1,6 @@
-# Port-2 mismatch on the NanoVNA: model against measurement (Dec 24, 2026)
+# Port-2 mismatch on the NanoVNA: model against measurement (Dec 24–25, 2026)
 
-A model of the NanoVNA's uncorrected port-2 mismatch, built from the error terms saved with the calibration and port 2's reflection from the thru checks, predicts the shape of the small pads' errors below 676 MHz (correlation 0.82–0.93 for the 1, 2 and 3 dB pads). Removing it offline roughly halves the 1 and 2 dB pads' error spread. It doesn't explain a second error: above 676 MHz the pads read light by an amount that grows with their attenuation, up to about 0.5 dB for the 20 dB pad, where the model predicts less than 0.1 dB. Data: the Nov 19 sweeps on slot 2 ([`../data/2026-11-19/NOTES.md`](../data/2026-11-19/NOTES.md)).
+A model of the NanoVNA's uncorrected port-2 mismatch, built from the error terms saved with the calibration and port 2's reflection from the thru checks, predicts the shape of the small pads' errors below 676 MHz (correlation 0.82–0.93 for the 1, 2 and 3 dB pads). Removing it offline roughly halves the 1 and 2 dB pads' error spread. It doesn't explain a second error: above 676 MHz the pads read light by an amount that grows with their attenuation, up to about 0.5 dB for the 20 dB pad, where the model predicts less than 0.1 dB. A Dec 25 bench test showed that second error depends on the drive level: calibrated and measured at the lowest drive, the 10 and 20 dB pads lose it, at the cost of 2.5–5 times more scatter above 300 MHz. Data: the Nov 19 sweeps on slot 2 ([`../data/2026-11-19/NOTES.md`](../data/2026-11-19/NOTES.md)) and the Dec 25 sweeps on slots 2 and 4 ([`../data/2026-12-25/NOTES.md`](../data/2026-12-25/NOTES.md)).
 
 ## What the firmware corrects
 
@@ -10,7 +10,7 @@ Read in DiSlord's NanoVNA-D source (main.c, the July 2026 version; not checked a
 - **S21:** response plus isolation only, S21a = (S21m − Ex) / (S21m_thru − Ex) (`apply_CH1_error_term`, `eterm_calc_et`). Nothing describes port 2's own reflection.
 - **Enhanced response:** an option (CAL menu) that also multiplies S21 by (1 − Es·S11a). Its flag is bit 10 of the calibration status, and the `cal` command prints only bits 0 to 8, so the bench script can't see it. The screen shows it as an E in the calibration column.
 
-Our slot 2 calibration has enhanced response off. The firmware works out its transmission term from the thru without that factor, so with the option on, a thru would read |1 − Es·EL| instead of 1: up to 0.175 dB off at 648 MHz on this calibration (simulated in the tests), a FAIL against the ±0.15 dB thru limit. Our thru checks show no such pattern: their correlation with it is −0.24 to +0.04 across ten checks from Nov 19 to Dec 23 (`tests/test_mismatch.py` checks the seven committed by Dec 22).
+Our slot 2 calibration has enhanced response off, and its screen shows no E. The firmware works out its transmission term from the thru without that factor, so with the option on, a thru would read |1 − Es·EL| instead of 1: up to 0.175 dB off at 648 MHz on this calibration (simulated in the tests), a FAIL against the ±0.15 dB thru limit. Our thru checks show no such pattern: their correlation with it is −0.24 to +0.04 across ten checks from Nov 19 to Dec 23 (`tests/test_mismatch.py` checks the seven committed by Dec 22).
 
 ## The model
 
@@ -48,18 +48,30 @@ From 700 to 900 MHz (run 1; the 50 kHz error is the pad's own, since the bounce 
 | 10 dB | −0.097 | −0.475 | −0.38 | −0.070 to +0.076 |
 | 20 dB | −0.093 | −0.573 | −0.48 | −0.088 to +0.075 |
 
-The extra error grows with attenuation and the mismatch model can't produce it: with |EL| at most 0.09 from 700 to 900 MHz, the part's own match would have to be over 0.6 for 1/(1 − EL·S22) to reach 0.5 dB. Padding port 2 shrank this drop on Nov 19 (README, Bench results), but padding also lowered the receiver's signal by 10 dB. That points to a level-dependent receiver error: the thru calibrates at the highest level, and a weaker signal reads light if the receiver compresses at the top. Above 300 MHz the NanoVNA measures on its source's 3rd harmonic while the fundamental, about 11 dB stronger (Dec 9 tinySA session), also reaches the receiver. This is a hypothesis, not a finding.
+The extra error grows with attenuation and the mismatch model can't produce it: with |EL| at most 0.09 from 700 to 900 MHz, the part's own match would have to be over 0.6 for 1/(1 − EL·S22) to reach 0.5 dB. Padding port 2 shrank this drop on Nov 19 (README, Bench results), but padding also lowered the receiver's signal by 10 dB. That pointed to a level-dependent receiver error: the thru calibrates at the highest level, and a weaker signal reads light if the receiver compresses at the top. The Dec 25 test confirmed the level dependence (next section). The mechanism is still an inference: above 300 MHz the NanoVNA measures on its source's 3rd harmonic while the fundamental, about 11 dB stronger (Dec 9 tinySA session), also reaches the receiver.
+
+## Dec 25: the second error depends on the drive level
+
+Slot 4 was calibrated at the lowest drive (`power: 0`, P2 on the screen), and the 10 and 20 dB pads were measured twice on it and twice on slot 2 at auto drive the same night (table and commands in [`../data/2026-12-25/NOTES.md`](../data/2026-12-25/NOTES.md)):
+
+- At auto drive the 700–900 MHz drop came back as on Nov 19: −0.36 and −0.38 dB for the 10 dB pad, −0.48 and −0.53 dB for the 20 dB pad (Nov 19: −0.38 and −0.48), relative to each pad's 50 kHz error.
+- At the lowest drive it was −0.015 and −0.006 dB, and −0.057 and +0.005 dB. The 50 kHz error itself fell from 0.07–0.08 dB light to 0.01–0.02 dB, so part of the pads' low-frequency "lightness" was the station.
+- Slot 4 was also a newer calibration, but calibration age doesn't explain the drop: on Nov 19 it appeared within an hour of calibrating, and the 5-week-old slot 2 still passes its thru checks.
+- The price is noise: the 20 dB pad's run-to-run scatter was 0.085 dB rms from 300 to 676 MHz and 0.29 dB from 700 to 900 MHz at the lowest drive, against 0.033 and 0.053 dB at auto.
+- With the level-dependent error gone, the mismatch model fits the 10 dB pad better below 676 MHz (r = +0.73 and +0.82, against +0.59 and +0.58 at auto).
 
 ## What it means
 
 - Below 676 MHz, the uncorrected bounce is a large part of the station's error, and the saved calibration records are enough to model and remove it.
-- An uncertainty budget has to wait for the second error: leaving out a contributor of up to 0.5 dB would understate it.
+- The drive level is a trade: at auto drive the receiver's level dependence costs up to about 0.5 dB on a 20 dB pad above 676 MHz (and about 0.07 dB even at 50 kHz); at the lowest drive that's gone but the scatter grows 2.5–5 times. An uncertainty budget has to be for a chosen drive level.
 - The fingerprint covers the error terms, not the enhanced-response flag, which changes how S21 is corrected. A thru check would catch the flag being on (it would fail by about 0.17 dB).
 
-## Bench tests that would settle it
+## Bench tests
 
-1. Look for the E in the calibration column after recalling slot 2 (expected: none).
-2. Calibrate at the lowest drive level into a free slot, vet it with a thru check, and measure the 10 and 20 dB pads. If the drop above 676 MHz shrinks, the second error depends on level.
+1. Done Dec 25: slot 2 shows no E in the calibration column.
+2. Done Dec 25: the lowest-drive calibration (above).
+3. Next: all six pads at the lowest drive with a narrower IF bandwidth, to win back the noise and to see whether the 3 and 6 dB pads' 0.26–0.28 dB at 50 kHz is theirs.
+4. Optional: a fresh calibration at auto drive in the same session, to rule out calibration age without leaning on Nov 19.
 
 ## Reproduce
 

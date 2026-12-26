@@ -24,3 +24,7 @@ verified = false
 [nanovna.slots.2]
 fingerprint = "0ae4dddd085c"
 note = "SOLT at the cable ends, 50 kHz to 900 MHz, Nov 19"
+
+[nanovna.slots.4]
+fingerprint = "bb6f9564d9b1"
+note = "SOLT at the cable ends, 50 kHz to 900 MHz, Dec 25 (2mA / P2 low power)"

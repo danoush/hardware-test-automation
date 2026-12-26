@@ -228,3 +228,35 @@ def test_passing_thru_checks_with_enhanced_response_on_are_refused(tmp_path):
         "The thru checks follow the pattern enhanced response leaves (r = +1.00): "
         "it looks on, and this correction would apply it twice"
     )
+
+
+DEC25 = REPO / "data" / "2026-12-25"
+
+
+@pytest.mark.parametrize(
+    "pattern, thru, expected",
+    [
+        (  # slot 4, calibrated and measured at the lowest drive (power 0)
+            "pad_20db_run[12]_*.csv",
+            "thru_check_23[01]*.csv",
+            [
+                "  as measured: mean -0.081, worst +0.434 at 891.000 MHz, spread 0.798 dB",
+                "  as measured: mean -0.007, worst +0.712 at 882.001 MHz, spread 1.116 dB",
+            ],
+        ),
+        (  # slot 2 the same night, at auto drive
+            "pad_20db_run*_real_*.csv",
+            "thru_check_2[23][25]*.csv",
+            [
+                "  as measured: mean -0.560, worst -0.746 at 900.000 MHz, spread 0.439 dB",
+                "  as measured: mean -0.598, worst -0.867 at 900.000 MHz, spread 0.564 dB",
+            ],
+        ),
+    ],
+)
+def test_on_dec_25_the_20db_pads_drop_depends_on_the_drive_level(
+    pattern, thru, expected, capsys
+):
+    main(["pad_20db", str(DEC25), pattern, "--thru", thru, "--band", "700e6", "900e6"])
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("  as measured:")] == expected
