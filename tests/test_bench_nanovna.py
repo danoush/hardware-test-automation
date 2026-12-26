@@ -193,6 +193,28 @@ def test_a_grading_error_still_saves_the_sweep(tmp_path, monkeypatch):
 ZERO = b"0.000000000"
 
 
+def test_a_calibration_saved_without_done_is_refused_with_the_fix(tmp_path):
+    # Dec 25, slot 4: the standards were measured but DONE was never pressed.
+    fake = FakeSerial(
+        nanovna_replies(SLOT2, 2, cal=b"cal\r\nload open short thru isoln \r\nch> ")
+    )
+    with pytest.raises(SystemExit) as stop:
+        main(
+            ["thru_check", "2", "thru"],
+            open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+            repo_root=tmp_path,
+        )
+    assert str(stop.value) == (
+        "Missing calibration flags: Er, Es, Et, cal'ed; raw calibration status: "
+        "'load open short thru isoln'. The error terms were never worked out, so the "
+        "calibration wasn't finished: after the last standard, press DONE "
+        "(CAL > CALIBRATE), then save the slot. APPLY alone would switch correction "
+        "on with the raw readings in their place."
+    )
+    assert SCAN not in fake.written  # never measured
+    assert not list(tmp_path.glob("data/20*/*.csv"))  # nothing saved
+
+
 @pytest.mark.parametrize(
     "changes, message",
     [

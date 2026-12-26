@@ -23,6 +23,7 @@ from core.nanovna import (
     NanoVNA,
     NanoVNACalibration,
     SyncError,
+    calibration_advice,
     missing_cal_flags,
     parse_scan,
 )
@@ -339,6 +340,32 @@ def test_flags_must_be_whole_words():
 )
 def test_missing_cal_flags(status, expected):
     assert missing_cal_flags(status) == expected
+
+
+@pytest.mark.parametrize(
+    "status, advice_starts",
+    [
+        # Dec 25: a calibration saved without pressing DONE...
+        ("load open short thru isoln", "The error terms were never worked out"),
+        # ...and the same after turning APPLY on: correction on, still no terms.
+        ("load open short thru isoln cal'ed", "The error terms were never worked out"),
+        # A thru measured again after DONE clears Et and correction until DONE.
+        ("load isoln Es Er thru", "The error terms were never worked out"),
+        # DONE without the thru: Et gets a default and its flag stays off.
+        ("load isoln Es Er cal'ed", "DONE ran without one of the standards"),
+        # DONE with the short but no open: Er is worked out, Es isn't.
+        ("load isoln Er Et cal'ed", "DONE ran without one of the standards"),
+        ("load isoln Es Er Et", "Correction is switched off"),
+        ("Es Er Et cal'ed", "A standard wasn't measured"),
+        ("load Es Er Et cal'ed", "A standard wasn't measured"),  # no isolation
+    ],
+)
+def test_calibration_advice_names_the_fix(status, advice_starts):
+    assert calibration_advice(status).startswith(advice_starts)
+
+
+def test_a_complete_calibration_needs_no_advice():
+    assert calibration_advice("load isoln Es Er Et cal'ed") == ""
 
 
 # ---------- calibration(): the loaded calibration and the sweep settings ----------

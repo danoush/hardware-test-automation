@@ -103,6 +103,48 @@ def missing_cal_flags(status: str) -> frozenset[str]:
     return missing_cal_set
 
 
+def calibration_advice(status: str) -> str:
+    """How to fix a calibration whose `cal` status lacks required flags.
+
+    `status` is the output of the `cal` shell command. Per DiSlord's firmware
+    (main.c, cal_collect and cal_done): measuring a standard sets its own flag
+    (load, open, short, thru, isoln) and clears the error terms it feeds and the
+    correction; DONE works out Es and Er from the open and the short and Et from
+    the thru, replacing those three flags with Es, Er and Et, and switches
+    correction on; APPLY only switches correction on and off. So "open", "short"
+    or "thru" in the status means DONE hasn't run since that standard was
+    measured. Until it does, the raw OPEN, SHORT and THRU readings sit in the
+    arrays that later hold Es, Er and Et (nanovna.h: CAL_OPEN is ETERM_ES, and so
+    on), and APPLY on its own would correct with raw readings as error terms.
+    After DONE, a missing Es, Er or Et means its standard was never measured:
+    DONE fills in a default and leaves the flag off.
+
+    Returns:
+        One sentence of advice, or "" when nothing is missing.
+    """
+    missing = missing_cal_flags(status)
+    if not missing:
+        return ""
+    if missing & {"load", "isoln"}:
+        return (
+            "A standard wasn't measured (the load and the isolation are both "
+            "needed): calibrate the slot again."
+        )
+    if set(status.split()) & {"open", "short", "thru"}:
+        return (
+            "The error terms were never worked out, so the calibration wasn't "
+            "finished: after the last standard, press DONE (CAL > CALIBRATE), then "
+            "save the slot. APPLY alone would switch correction on with the raw "
+            "readings in their place."
+        )
+    if missing & {"Es", "Er", "Et"}:
+        return (
+            "DONE ran without one of the standards (Es needs the open and the "
+            "short, Et the thru): calibrate the slot again."
+        )
+    return "Correction is switched off: turn APPLY on (CAL menu), then save the slot again."
+
+
 # The loaded calibration's error terms, in the order "data 2" to "data 6" print
 # them ("data 0" and "data 1" are the last sweep's S11 and S21).
 ERROR_TERMS = (

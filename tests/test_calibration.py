@@ -75,22 +75,20 @@ def test_the_repos_config_expects_the_factory_and_cable_end_calibrations():
     # Slot 0's and slot 2's fingerprints as bench_nanovna.py printed them on
     # Dec 15 and 16 (and as tests/test_bench_nanovna.py computes them from the
     # captured terms).
+    # Other slots come and go (slot 4 held the lowest-drive calibration on
+    # Dec 25); these two are the ones the README and the tests rely on.
     config = load_calibration_config()
     assert config.verification_part == "thru"
-    assert {slot: entry.fingerprint for slot, entry in config.slots.items()} == {
-        0: "7b0741b17163",
-        2: "0ae4dddd085c",
-    }
+    assert config.slots[0].fingerprint == "7b0741b17163"
+    assert config.slots[2].fingerprint == "0ae4dddd085c"
     assert all(entry.note for entry in config.slots.values())
 
 
 def test_the_repos_config_marks_the_factory_calibration_unverified():
     # It fails the thru (Dec 16: +0.26 dB at 396 MHz), so only the thru runs on it.
     config = load_calibration_config()
-    assert {slot: entry.verified for slot, entry in config.slots.items()} == {
-        0: False,
-        2: True,
-    }
+    assert config.slots[0].verified is False
+    assert all(entry.verified for slot, entry in config.slots.items() if slot != 0)
 
 
 @pytest.mark.parametrize("table, verified", [({}, True), ({"verified": False}, False)])

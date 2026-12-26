@@ -41,7 +41,7 @@ from core.calibration import (
     load_calibration_config,
     save_calibration,
 )
-from core.nanovna import NanoVNA, missing_cal_flags
+from core.nanovna import NanoVNA, calibration_advice, missing_cal_flags
 from core.provenance import code_version, config_fingerprint
 from core.serial_shell import find_port, shell_ports
 from core.sweep_file import save_sweep
@@ -196,7 +196,8 @@ def main(
             if missing_cals:
                 raise SystemExit(
                     f"Missing calibration flags: {', '.join(sorted(missing_cals))}; "
-                    f"raw calibration status: {cal_status!r}"
+                    f"raw calibration status: {cal_status!r}. "
+                    + calibration_advice(cal_status)
                 )
 
             # The flags can't tell calibrations apart (the factory one sets all
