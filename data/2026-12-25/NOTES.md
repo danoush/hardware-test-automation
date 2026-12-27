@@ -19,15 +19,18 @@ calibration column.
 | 23:15:16, 23:15:51 | `pad_20db_run1`, `run2` | 4 (P2) | 20 dB pad: FAIL |
 | 23:23:01, 23:23:33 | `pad_10db_run3`, `run4` | 2 (auto) | 10 dB pad: FAIL |
 | 23:24:12 | `thru_check_232412` | 2 (auto) | PASS |
-| 23:25:18, 23:25:49 | `pad_20db_run3`, `run4` | 2 (auto) | Labeled 20 dB, but the 10 dB pad was still on: about −9.9 dB, FAIL |
-| 23:30:57, 23:31:25 | `pad_20db_run3_real`, `run4_real` | 2 (auto) | 20 dB pad: FAIL |
+| 23:25:18, 23:25:49 | `pad_10db_run5`, `run6` | 2 (auto) | 10 dB pad again (saved as `pad_20db_run3` and `run4`; relabeled Dec 26): FAIL |
+| 23:30:57, 23:31:25 | `pad_20db_run3`, `run4` | 2 (auto) | 20 dB pad: FAIL |
 
 - `pad_10db_run2` was saved as a second `pad_10db_run1` by mistake. Its file
   name and `label` line were changed by hand afterwards; the data and the other
   header lines are as saved.
-- `pad_20db_run3` and `run4` stay in the record with the wrong part in their
-  headers, like Nov 19's slot 3 mix-up. Leave them out of any look at the 20 dB
-  pad; as 10 dB runs they agree with `pad_10db_run3` and `run4`.
+- The two runs at 23:25 had the 10 dB pad on but were saved as `pad_20db_run3`
+  and `run4`, and the 20 dB reruns as `pad_20db_run3_real` and `run4_real`. On
+  Dec 26 the first two became `pad_10db_run5` and `run6`, with their label, part
+  and nominal fixed in the header (graded as the 10 dB pad they still FAIL:
+  worst −0.219 and −0.212 dB at 540–549 MHz), and the reruns became
+  `pad_20db_run3` and `run4`. The data rows are as saved; git has the old names.
 
 ## A calibration saved without DONE
 
@@ -52,10 +55,12 @@ the pad's own error where the bounce is negligible.
 | 10 dB | 4 (P2) | 2 | −0.015 | −0.021 | −0.006 |
 | 10 dB | 2 (auto) | 3 | −0.084 | −0.446 | −0.362 |
 | 10 dB | 2 (auto) | 4 | −0.083 | −0.462 | −0.379 |
+| 10 dB | 2 (auto) | 5 | −0.083 | −0.484 | −0.401 |
+| 10 dB | 2 (auto) | 6 | −0.086 | −0.462 | −0.376 |
 | 20 dB | 4 (P2) | 1 | −0.024 | −0.081 | −0.057 |
 | 20 dB | 4 (P2) | 2 | −0.012 | −0.007 | +0.005 |
-| 20 dB | 2 (auto) | 3_real | −0.081 | −0.560 | −0.479 |
-| 20 dB | 2 (auto) | 4_real | −0.072 | −0.598 | −0.526 |
+| 20 dB | 2 (auto) | 3 | −0.081 | −0.560 | −0.479 |
+| 20 dB | 2 (auto) | 4 | −0.072 | −0.598 | −0.526 |
 
 - **At auto drive, slot 2 repeats Nov 19.** The differences then were −0.378 dB
   (10 dB pad) and −0.480 dB (20 dB pad), run 1, on the same calibration
@@ -83,9 +88,9 @@ Both slots' thru checks read port 2's reflection as on Dec 22–23: −40.3 to
 
 ```powershell
 python scripts/mismatch_check.py pad_10db data/2026-12-25 "pad_10db_run[12]_*.csv" --thru "thru_check_23[01]*.csv" --band 700e6 900e6
-python scripts/mismatch_check.py pad_10db data/2026-12-25 "pad_10db_run[34]_*.csv" --thru "thru_check_2[23][25]*.csv" --band 700e6 900e6
+python scripts/mismatch_check.py pad_10db data/2026-12-25 "pad_10db_run[3-6]_*.csv" --thru "thru_check_2[23][25]*.csv" --band 700e6 900e6
 python scripts/mismatch_check.py pad_20db data/2026-12-25 "pad_20db_run[12]_*.csv" --thru "thru_check_23[01]*.csv" --band 700e6 900e6
-python scripts/mismatch_check.py pad_20db data/2026-12-25 "pad_20db_run*_real_*.csv" --thru "thru_check_2[23][25]*.csv" --band 700e6 900e6
+python scripts/mismatch_check.py pad_20db data/2026-12-25 "pad_20db_run[34]_*.csv" --thru "thru_check_2[23][25]*.csv" --band 700e6 900e6
 ```
 
 The thru patterns pick each slot's two thru checks (slot 4: 23:01 and 23:13;

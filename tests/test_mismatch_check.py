@@ -245,7 +245,7 @@ DEC25 = REPO / "data" / "2026-12-25"
             ],
         ),
         (  # slot 2 the same night, at auto drive
-            "pad_20db_run*_real_*.csv",
+            "pad_20db_run[34]_*.csv",
             "thru_check_2[23][25]*.csv",
             [
                 "  as measured: mean -0.560, worst -0.746 at 900.000 MHz, spread 0.439 dB",
@@ -260,3 +260,25 @@ def test_on_dec_25_the_20db_pads_drop_depends_on_the_drive_level(
     main(["pad_20db", str(DEC25), pattern, "--thru", thru, "--band", "700e6", "900e6"])
     lines = capsys.readouterr().out.splitlines()
     assert [line for line in lines if line.startswith("  as measured:")] == expected
+
+
+DEC26 = REPO / "data" / "2026-12-26"
+
+
+def test_on_dec_26_the_corrected_10db_pad_stays_within_its_tolerance(capsys):
+    # Slot 4 at the lowest drive and 30 Hz IF bandwidth, with the evening thru
+    # check giving port 2's reflection (data/2026-12-26/NOTES.md).
+    main(
+        [
+            "pad_10db",
+            str(DEC26),
+            "pad_10db_30hz_*.csv",
+            "--thru",
+            "thru_timeout_test_19*.csv",
+        ]
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("  corrected:")] == [
+        "  corrected:   mean +0.031, worst +0.069 at 549.019 MHz, spread 0.121 dB",
+        "  corrected:   mean +0.030, worst +0.075 at 576.018 MHz, spread 0.132 dB",
+    ]

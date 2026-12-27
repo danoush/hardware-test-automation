@@ -1,4 +1,4 @@
-# Port-2 mismatch on the NanoVNA: model against measurement (Dec 24–25, 2026)
+# Port-2 mismatch on the NanoVNA: model against measurement (Dec 24–26, 2026)
 
 A model of the NanoVNA's uncorrected port-2 mismatch, built from the error terms saved with the calibration and port 2's reflection from the thru checks, predicts the shape of the small pads' errors below 676 MHz (correlation 0.82–0.93 for the 1, 2 and 3 dB pads). Removing it offline roughly halves the 1 and 2 dB pads' error spread. It doesn't explain a second error: above 676 MHz the pads read light by an amount that grows with their attenuation, up to about 0.5 dB for the 20 dB pad, where the model predicts less than 0.1 dB. A Dec 25 bench test showed that second error depends on the drive level: calibrated and measured at the lowest drive, the 10 and 20 dB pads lose it, at the cost of 2.5–5 times more scatter above 300 MHz. Data: the Nov 19 sweeps on slot 2 ([`../data/2026-11-19/NOTES.md`](../data/2026-11-19/NOTES.md)) and the Dec 25 sweeps on slots 2 and 4 ([`../data/2026-12-25/NOTES.md`](../data/2026-12-25/NOTES.md)).
 
@@ -60,18 +60,29 @@ Slot 4 was calibrated at the lowest drive (`power: 0`, P2 on the screen), and th
 - The price is noise: the 20 dB pad's run-to-run scatter was 0.085 dB rms from 300 to 676 MHz and 0.29 dB from 700 to 900 MHz at the lowest drive, against 0.033 and 0.053 dB at auto.
 - With the level-dependent error gone, the mismatch model fits the 10 dB pad better below 676 MHz (r = +0.73 and +0.82, against +0.59 and +0.58 at auto).
 
+## Dec 26: all six pads at the lowest drive, 100 Hz and 30 Hz
+
+On slot 4, the six pads were measured twice at 100 Hz IF bandwidth in the morning and twice at 30 Hz in the evening (tables and commands in [`../data/2026-12-26/NOTES.md`](../data/2026-12-26/NOTES.md)):
+
+- With both the level error and the noise gone, the model fits every pad below 676 MHz, the 10 and 20 dB pads included: r = +0.78 to +0.92. Removing the bounce offline cuts the spread by 24–43%. Corrected, the 10 dB pad stays within 0.08 dB of nominal (30 Hz) and the 20 dB pad within 0.11 dB.
+- At 30 Hz the run-to-run noise is under 0.02 dB below 676 MHz on every pad (the 20 dB pad's 700–900 MHz scatter fell from 0.29 dB at 1000 Hz to 0.044 dB), so noise no longer limits the station there.
+- At 50 kHz, where the bounce is under 0.013 dB, the 1 and 2 dB pads read 0.11 dB light, the 3 and 6 dB pads 0.21–0.22 dB light, and the 10 and 20 dB pads within 0.02 dB, the same within about 0.01 dB in both sessions. That's the pads themselves: a station error would show on the large pads too. It accounts for most of the 3 and 6 dB pads' 0.26–0.28 dB at 50 kHz on Nov 19.
+- What's left below 676 MHz is reconnection and drift between sessions: up to 0.08 dB from morning to evening. Above 676 MHz, slot 4's thru checks read +0.08 to +0.14 dB high on average, and −0.08 dB in the evening, so there the calibration doesn't reproduce its own thru to better than about ±0.15 dB, and the thru limit, which stops at 676 MHz, doesn't see it.
+
 ## What it means
 
 - Below 676 MHz, the uncorrected bounce is a large part of the station's error, and the saved calibration records are enough to model and remove it.
-- The drive level is a trade: at auto drive the receiver's level dependence costs up to about 0.5 dB on a 20 dB pad above 676 MHz (and about 0.07 dB even at 50 kHz); at the lowest drive that's gone but the scatter grows 2.5–5 times. An uncertainty budget has to be for a chosen drive level.
+- The drive level is a trade: at auto drive the receiver's level dependence costs up to about 0.5 dB on a 20 dB pad above 676 MHz (and about 0.07 dB even at 50 kHz); at the lowest drive that's gone, and a narrow IF bandwidth wins back the noise at the cost of time. So the station to budget is the lowest drive at 30 Hz, with the bounce removed offline: below 676 MHz its terms are reconnection and drift (up to about 0.08 dB), the corrected residual ripple and noise (under 0.02 dB); above 676 MHz the calibration's own ±0.15 dB dominates.
 - The fingerprint covers the error terms, not the enhanced-response flag, which changes how S21 is corrected. A thru check would catch the flag being on (it would fail by about 0.17 dB).
 
 ## Bench tests
 
 1. Done Dec 25: slot 2 shows no E in the calibration column.
 2. Done Dec 25: the lowest-drive calibration (above).
-3. Next: all six pads at the lowest drive with a narrower IF bandwidth, to win back the noise and to see whether the 3 and 6 dB pads' 0.26–0.28 dB at 50 kHz is theirs.
-4. Optional: a fresh calibration at auto drive in the same session, to rule out calibration age without leaning on Nov 19.
+3. Done Dec 26: all six pads at the lowest drive at 100 Hz and 30 Hz (above). The 3 and 6 dB pads' 50 kHz error is theirs.
+4. Next: one pad reconnected several times back to back (ideally torqued), with a thru check before and after, to separate connection repeatability from drift.
+5. Optional: a fresh calibration at auto drive in the same session, to rule out calibration age without leaning on Nov 19.
+6. Optional: the pad DC resistance check, an independent measure of the pads' low-frequency attenuation.
 
 ## Reproduce
 

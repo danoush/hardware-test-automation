@@ -1,4 +1,4 @@
-# label: pad_20db_run3
+# label: pad_10db_run5
 # slot: 2
 # port: COM3
 # cal_status: load isoln Es Er Et cal'ed
@@ -13,9 +13,9 @@
 # if_bandwidth_hz: 1000
 # harmonic_threshold_hz: 300000110
 # cal_check: expected
-# part: pad_20db
+# part: pad_10db
 # limits_fingerprint: a9155207690d
-# nominal_db: 20
+# nominal_db: 10
 # tolerance_db: 0.1
 # band_hz: 50000 to 676000000
 # result: FAIL
