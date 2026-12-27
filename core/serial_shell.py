@@ -91,8 +91,14 @@ class SerialShell:
             self._serial.close()
         self._serial = None
 
-    def query(self, command: str) -> list[str]:
+    def query(self, command: str, timeout_s: float | None = None) -> list[str]:
         """Send one command and return the lines it printed.
+
+        Args:
+            command: One shell command, e.g. "info".
+            timeout_s: How long to wait for this one reply, for a command that
+                takes longer than the usual timeout (a slow sweep). The usual
+                timeout is back in force afterwards, even if this one runs out.
 
         Returns:
             The lines between the echo and the prompt, with trailing spaces
@@ -107,7 +113,7 @@ class SerialShell:
         """
         if not command or "\r" in command or "\n" in command:
             raise ValueError(f"Not a single command: {command!r}")
-        lines = self._exchange(command)
+        lines = self._exchange(command, timeout_s)
         name = command.split()[0]
         if lines == [f"{name}?"]:
             raise UnknownCommandError(f"{self.port} doesn't know the command {name!r}")
@@ -142,21 +148,29 @@ class SerialShell:
             )
         return raw[: -len(PROMPT)].decode("ascii", errors="replace")
 
-    def _exchange(self, command: str) -> list[str]:
+    def _exchange(self, command: str, timeout_s: float | None = None) -> list[str]:
         """Send `command` plus "\\r", read through the prompt, and return the
-        output lines without the echo and the prompt."""
+        output lines without the echo and the prompt. A `timeout_s` applies to
+        this read only (pyserial lets an open port's timeout change)."""
         if not self.is_open:
             raise ConnectionError(f"{self.port} isn't open.")
+        wait_s = self.timeout_s if timeout_s is None else timeout_s
         try:
             self._serial.reset_input_buffer()  # drop anything left over
             self._serial.write(f"{command}\r".encode("ascii"))
-            raw = self._serial.read_until(PROMPT)
+            if timeout_s is not None:
+                self._serial.timeout = timeout_s
+            try:
+                raw = self._serial.read_until(PROMPT)
+            finally:
+                if timeout_s is not None:
+                    self._serial.timeout = self.timeout_s
         except serial.SerialException as err:
             raise ConnectionError(f"Serial error on {self.port}: {err}") from err
 
         if not raw.endswith(PROMPT):
             raise TimeoutError(
-                f"No prompt within {self.timeout_s} s after {command!r} on "
+                f"No prompt within {wait_s} s after {command!r} on "
                 f"{self.port}: {what_arrived(raw, command)}"
             )
         try:

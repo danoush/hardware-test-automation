@@ -53,6 +53,12 @@ from core.vna import VNA, SweepResult
 BOARD_PREFIX = "Board: NanoVNA-H"  # the first line of "info"
 MAX_POINTS = 101
 SCAN_OUTMASK = "0b111"  # bit 0: frequency, bit 1: S11, bit 2: S21
+# Per point the NanoVNA measures the reflection and the transmission channel,
+# each for about 1 / (IF bandwidth), and settles for a few ms. About 3 ms of
+# settling fits our 101-point sweeps at 1000 Hz, which take about 0.5 s; the
+# narrower bandwidths are an estimate, which each sweep's recorded duration
+# checks (the bench script's sweep_seconds).
+SETTLING_S_PER_POINT = 0.003
 
 
 def parse_scan(text: str, expected_points: int) -> SweepResult:
@@ -337,6 +343,26 @@ class NanoVNACalibration:
         return buffer.getvalue()
 
 
+def sweep_timeout_s(points: int, if_bandwidth_hz: float) -> float:
+    """How long to wait for a sweep: twice its expected time, plus 10 s.
+
+    A sweep at a narrow IF bandwidth takes longer than the usual command
+    timeout allows, while every other command should still fail fast on a
+    dead link. For 101 points: 11 s at 1000 Hz, 14.6 s at 100 Hz, 24.1 s at
+    30 Hz, 51 s at 10 Hz.
+
+    Raises:
+        ValueError: if points is below 1 or the bandwidth isn't positive.
+    """
+    if points < 1 or if_bandwidth_hz <= 0:
+        raise ValueError(
+            f"Need at least 1 point and a positive IF bandwidth, got {points} "
+            f"points at {if_bandwidth_hz} Hz"
+        )
+    expected_s = points * (2 / if_bandwidth_hz + SETTLING_S_PER_POINT)
+    return 10.0 + 2 * expected_s
+
+
 class NanoVNA(VNA):
     """A NanoVNA-H connected over USB serial."""
 
@@ -346,7 +372,8 @@ class NanoVNA(VNA):
         """
         Args:
             port: Serial port name, e.g. "COM3".
-            timeout_s: Longest wait, in seconds, for one command's reply.
+            timeout_s: Longest wait, in seconds, for one command's reply. A
+                sweep can be given longer: see measure().
             serial_factory: The function that opens the port. Normal code
                 leaves the default; tests pass in a fake.
         """
@@ -386,12 +413,10 @@ class NanoVNA(VNA):
     def close(self) -> None:
         """Close the port if it's open, and forget it.
 
-        Safe to call twice, or without ever calling connect().
+        Safe to call twice, or without ever calling connect(). Prints nothing:
+        the port search closes every port it tries, so the scripts say when
+        their own run's port is closed.
         """
-        if self._shell.is_open:
-            print(f"Port {self.port} is open, closing it now")
-        else:
-            print(f"Port {self.port} is already closed, nothing to do")
         self._shell.close()
 
     def identify(self) -> str:
@@ -432,11 +457,22 @@ class NanoVNA(VNA):
             ),
         )
 
-    def measure(self, start_hz: float, stop_hz: float, points: int) -> SweepResult:
+    def measure(
+        self,
+        start_hz: float,
+        stop_hz: float,
+        points: int,
+        timeout_s: float | None = None,
+    ) -> SweepResult:
         """Sweep now with the "scan" command and return the parsed result.
 
         The command must use plain integers, e.g. "scan 50000 900000000 11 0b111",
         even when the caller passes floats like 50e3.
+
+        Args:
+            timeout_s: How long to wait for the sweep, if longer than the usual
+                timeout: sweep_timeout_s() of the IF bandwidth "bandwidth"
+                reports. Other commands keep the usual timeout.
 
         Raises:
             ValueError: if start_hz <= 0, stop_hz <= start_hz, or points isn't
@@ -455,14 +491,15 @@ class NanoVNA(VNA):
             )
 
         response_text = self._query(
-            f"scan {start_hz} {stop_hz} {points} {SCAN_OUTMASK}"
+            f"scan {start_hz} {stop_hz} {points} {SCAN_OUTMASK}", timeout_s
         )
         # The reply is the echoed command, then one line per point, then the prompt.
         # Remove the echo and prompt, then parse the remaining lines.
         return parse_scan(response_text, expected_points=points)
 
-    def _query(self, command: str) -> str:
-        """Send one shell command and return its output.
+    def _query(self, command: str, timeout_s: float | None = None) -> str:
+        """Send one shell command and return its output, waiting up to
+        `timeout_s` for it if given, else the usual timeout.
 
         Returns:
             The lines between the echoed command and the prompt, joined with
@@ -476,4 +513,4 @@ class NanoVNA(VNA):
             UnknownCommandError: if the NanoVNA answers "<command>?".
             TimeoutError: if the prompt doesn't arrive before the timeout.
         """
-        return "\n".join(self._shell.query(command)).strip()
+        return "\n".join(self._shell.query(command, timeout_s)).strip()

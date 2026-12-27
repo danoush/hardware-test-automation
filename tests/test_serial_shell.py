@@ -11,7 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 import serial
-from serial_fakes import FakeSerial, LateFakeSerial, factory_for, replies_from_capture
+from serial_fakes import (
+    FakeSerial,
+    LateFakeSerial,
+    TimeoutRecordingSerial,
+    factory_for,
+    replies_from_capture,
+)
 
 from core.nanovna import NanoVNA
 from core.serial_shell import (
@@ -42,6 +48,31 @@ def test_open_accepts_either_instruments_empty_command_reply(wake_reply):
     shell, fake = open_shell({}, wake_reply)
     assert shell.is_open
     assert fake.written == [b"\r"]
+
+
+def slow_shell(replies):
+    """A shell with a 1 s timeout on a fake that records each read's timeout."""
+    fake = TimeoutRecordingSerial({b"\r": NANOVNA_WAKE_REPLY, **replies}, timeout=1.0)
+    shell = SerialShell("COM_TEST", timeout_s=1.0, serial_factory=factory_for(fake))
+    shell.open()
+    return shell, fake
+
+
+def test_a_slow_command_waits_longer_and_then_the_usual_timeout_is_back():
+    shell, fake = slow_shell(
+        {b"scan\r": b"scan\r\n1 2\r\nch> ", b"version\r": VERSION_REPLY}
+    )
+    assert shell.query("scan", timeout_s=24.0) == ["1 2"]
+    shell.query("version")
+    assert fake.reads == [(b"\r", 1.0), (b"scan\r", 24.0), (b"version\r", 1.0)]
+    assert fake.timeout == 1.0
+
+
+def test_a_slow_command_that_never_finishes_says_how_long_it_waited():
+    shell, fake = slow_shell({b"scan\r": b"scan\r\n"})  # no prompt ever comes
+    with pytest.raises(TimeoutError, match=r"No prompt within 24\.0 s after 'scan'"):
+        shell.query("scan", timeout_s=24.0)
+    assert fake.timeout == 1.0  # back to the usual one even after a timeout
 
 
 def test_query_returns_output_lines_without_echo_prompt_or_trailing_spaces():

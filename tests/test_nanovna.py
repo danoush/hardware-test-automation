@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import serial
-from serial_fakes import replies_from_capture
+from serial_fakes import TimeoutRecordingSerial, factory_for, replies_from_capture
 
 from core.nanovna import (
     ERROR_TERMS,
@@ -26,6 +26,7 @@ from core.nanovna import (
     calibration_advice,
     missing_cal_flags,
     parse_scan,
+    sweep_timeout_s,
 )
 from core.serial_shell import UnknownCommandError
 from core.vna import SweepResult
@@ -220,6 +221,49 @@ def test_measure_sends_scan_and_returns_parsed_sweep():
     assert fake.written[-1] == SCAN_COMMAND
     assert len(result.frequency_hz) == 11
     assert result.s11[0] == pytest.approx(complex(1.001013517, -0.001039236))
+
+
+def test_measure_waits_longer_for_the_sweep_only():
+    fake = TimeoutRecordingSerial(
+        {
+            WAKE: WAKE_REPLY,
+            INFO: INFO_REPLY,
+            SCAN_COMMAND: SCAN_REPLY,
+            b"version\r": b"version\r\n1.2.50\r\nch> ",
+        },
+        timeout=10.0,  # NanoVNA's default
+    )
+    vna = NanoVNA("COM_TEST", serial_factory=factory_for(fake))
+    vna.connect()
+    vna.measure(50e3, 900e6, 11, timeout_s=24.0)
+    vna.identify()
+    assert fake.reads == [
+        (WAKE, 10.0),
+        (INFO, 10.0),
+        (SCAN_COMMAND, 24.0),
+        (b"version\r", 10.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "points, if_bandwidth_hz, wait_s",
+    [
+        (101, 1000, 11.01),  # 101 points take about 0.5 s at 1000 Hz
+        (101, 100, 14.646),
+        (101, 30, 24.073),
+        (11, 1000, 10.11),
+    ],
+)
+def test_the_sweep_timeout_grows_as_the_if_bandwidth_narrows(
+    points, if_bandwidth_hz, wait_s
+):
+    assert sweep_timeout_s(points, if_bandwidth_hz) == pytest.approx(wait_s, abs=0.001)
+
+
+@pytest.mark.parametrize("points, if_bandwidth_hz", [(101, 0), (101, -30), (0, 1000)])
+def test_the_sweep_timeout_refuses_impossible_settings(points, if_bandwidth_hz):
+    with pytest.raises(ValueError, match="positive IF bandwidth"):
+        sweep_timeout_s(points, if_bandwidth_hz)
 
 
 @pytest.mark.parametrize(

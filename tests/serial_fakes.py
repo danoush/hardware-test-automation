@@ -47,6 +47,21 @@ class FakeSerial:
         self.is_open = False
 
 
+class TimeoutRecordingSerial(FakeSerial):
+    """A FakeSerial that notes, at every read, the command last written and the
+    port's timeout then, as (command bytes, seconds) in `reads`. `timeout`
+    starts at the value serial.Serial(..., timeout=...) would have set."""
+
+    def __init__(self, replies, timeout):
+        super().__init__(replies)
+        self.timeout = timeout
+        self.reads = []
+
+    def read_until(self, expected=b"\n", size=None):
+        self.reads.append((self.written[-1] if self.written else None, self.timeout))
+        return super().read_until(expected, size)
+
+
 class LateFakeSerial(FakeSerial):
     """A FakeSerial with one slow command, like the tinySA's stalled scan on
     Dec 16. Its reply comes in two parts: the first right away, without the

@@ -15,7 +15,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from serial_fakes import FakeSerial, factory_for, replies_from_capture
+from serial_fakes import (
+    FakeSerial,
+    TimeoutRecordingSerial,
+    factory_for,
+    replies_from_capture,
+)
 
 from analytics.limits import attenuator_limits, load_limits
 from core import serial_shell
@@ -340,6 +345,34 @@ def test_an_unknown_part_lists_the_filters_too(tmp_path):
     assert str(error.value).endswith("\nthru\nvlf120")
 
 
+@pytest.mark.parametrize(
+    "bandwidth_reply, bandwidth_hz, wait_s",
+    [
+        (b"bandwidth\r\nbandwidth 3 (1000Hz)\r\nch> ", "1000", 11.01),  # our usual
+        # The index is made up: the script reads only the hertz.
+        (b"bandwidth\r\nbandwidth 132 (30Hz)\r\nch> ", "30", 24.073),
+    ],
+)
+def test_the_sweep_waits_by_the_if_bandwidth_and_records_how_long_it_took(
+    tmp_path, bandwidth_reply, bandwidth_hz, wait_s
+):
+    fake = TimeoutRecordingSerial(
+        nanovna_replies(SLOT2, 2, bandwidth=bandwidth_reply), timeout=10.0
+    )
+    main(
+        ["thru_check", "2", "thru"],
+        open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+        repo_root=tmp_path,
+    )
+    (scan_wait,) = [timeout for command, timeout in fake.reads if command == SCAN]
+    assert scan_wait == pytest.approx(wait_s, abs=0.001)
+    assert {timeout for command, timeout in fake.reads if command != SCAN} == {10.0}
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert float(metadata["sweep_seconds"]) >= 0
+    assert metadata["if_bandwidth_hz"] == bandwidth_hz
+
+
 # ---------- the slot must hold the calibration config/calibrations.toml expects ----------
 
 
@@ -526,6 +559,26 @@ def test_without_a_port_it_finds_the_nanovna_and_records_its_port(
     (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
     metadata = load_sweep(sweep_file)[1]
     assert (metadata["port"], metadata["result"]) == ("COM6", "PASS")
+
+
+def test_the_runs_port_is_reported_closed_once(tmp_path, capsys, monkeypatch):
+    # The search opens and closes the port first; only the run's close is said.
+    monkeypatch.setattr("scripts.bench_nanovna.find_port", serial_shell.find_port)
+
+    def open_vna(port):
+        fake = FakeSerial(nanovna_replies(SLOT2, 2))
+        return NanoVNA(port, serial_factory=factory_for(fake))
+
+    main(
+        ["thru_check", "2", "thru"],
+        open_vna=open_vna,
+        repo_root=tmp_path,
+        list_ports=lambda: ["COM3"],
+    )
+    out = capsys.readouterr().out
+    assert out.count("Closing COM3") == 1
+    assert out.rstrip().endswith("Closing COM3")
+    assert "closing it now" not in out
 
 
 def test_a_port_on_the_command_line_skips_the_search(tmp_path):

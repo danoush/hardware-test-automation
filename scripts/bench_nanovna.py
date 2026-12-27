@@ -41,7 +41,12 @@ from core.calibration import (
     load_calibration_config,
     save_calibration,
 )
-from core.nanovna import NanoVNA, calibration_advice, missing_cal_flags
+from core.nanovna import (
+    NanoVNA,
+    calibration_advice,
+    missing_cal_flags,
+    sweep_timeout_s,
+)
 from core.provenance import code_version, config_fingerprint
 from core.serial_shell import find_port, shell_ports
 from core.sweep_file import save_sweep
@@ -231,8 +236,15 @@ def main(
                     f"{part} to vet it"
                 )
 
+            # A narrow IF bandwidth makes the sweep slow, so it gets a timeout
+            # to match; every other command keeps the usual one.
             start = perf_counter()
-            result = vna.measure(START_HZ, STOP_HZ, POINTS)
+            result = vna.measure(
+                START_HZ,
+                STOP_HZ,
+                POINTS,
+                timeout_s=sweep_timeout_s(POINTS, calibration.if_bandwidth_hz),
+            )
             end = perf_counter()
             print(f"Measurement took {end - start:.3f} seconds.")
             measurement_time = datetime.now().astimezone()
@@ -246,6 +258,7 @@ def main(
                 "time": measurement_time.isoformat(timespec="seconds"),
                 "code_version": code_version(REPO_ROOT),
                 **calibration.metadata(),
+                "sweep_seconds": f"{end - start:.2f}",
                 "cal_check": cal_check,
             }
             output_path = (
@@ -326,6 +339,7 @@ def main(
                 )
         finally:
             vna._query("resume")
+            print(f"Closing {port}")
 
 
 if __name__ == "__main__":
