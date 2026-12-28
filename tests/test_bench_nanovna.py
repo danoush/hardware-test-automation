@@ -373,6 +373,75 @@ def test_the_sweep_waits_by_the_if_bandwidth_and_records_how_long_it_took(
     assert metadata["if_bandwidth_hz"] == bandwidth_hz
 
 
+def test_ifbw_sets_the_bandwidth_before_the_sweep_and_the_header_records_it(tmp_path):
+    replies = nanovna_replies(
+        SLOT2,
+        2,
+        # Our 1.2.50's reply to the command (captured Dec 27); afterwards
+        # "bandwidth" answers the same, as on the analyzer.
+        bandwidth_132=b"bandwidth 132\r\nbandwidth 132 (30Hz)\r\nch> ",
+        bandwidth=b"bandwidth\r\nbandwidth 132 (30Hz)\r\nch> ",
+    )
+    fake = TimeoutRecordingSerial(replies, timeout=10.0)
+    main(
+        ["thru_check", "2", "thru", "--ifbw", "30"],
+        open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+        repo_root=tmp_path,
+    )
+    sent = fake.written
+    assert sent.index(b"recall 2\r") < sent.index(b"bandwidth 132\r") < sent.index(SCAN)
+    (scan_wait,) = [timeout for command, timeout in fake.reads if command == SCAN]
+    assert scan_wait == pytest.approx(24.073, abs=0.001)
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert (metadata["if_bandwidth_hz"], metadata["if_bandwidth_index"]) == (
+        "30",
+        "132",
+    )
+
+
+def test_an_ifbw_the_analyzer_cant_set_is_refused_before_the_port_opens(tmp_path):
+    def open_vna(port):
+        raise AssertionError("the port shouldn't open")
+
+    with pytest.raises(SystemExit) as stop:
+        main(
+            ["thru_check", "2", "thru", "--ifbw", "300"],
+            open_vna=open_vna,
+            repo_root=tmp_path,
+        )
+    assert str(stop.value) == (
+        "--ifbw 300: The NanoVNA can't set exactly 300 Hz; the nearest it can show "
+        "is 307 Hz (index 12) or 285 Hz (index 13)."
+    )
+    assert not list(tmp_path.rglob("*.csv"))
+
+
+def test_an_ifbw_reply_that_disagrees_stops_before_the_sweep(tmp_path):
+    replies = nanovna_replies(
+        SLOT2, 2, bandwidth_132=b"bandwidth 132\r\nbandwidth 132 (29Hz)\r\nch> "
+    )
+    with pytest.raises(RuntimeError, match="expected 'bandwidth 132"):
+        run(["thru_check", "2", "thru", "--ifbw", "30"], replies, tmp_path)
+    assert not list(tmp_path.rglob("*.csv"))
+
+
+def test_the_duration_and_where_it_saved_come_last(tmp_path, capsys):
+    run(["thru_check", "2", "thru"], nanovna_replies(SLOT2, 2), tmp_path)
+    lines = capsys.readouterr().out.rstrip().splitlines()
+    # A first run on a fresh folder also saves the calibration's error terms.
+    assert [line.split(" ")[0] for line in lines[-5:]] == [
+        "",
+        "Measurement",
+        "Saved",
+        "New",
+        "Closing",
+    ]
+    assert lines[-4].startswith("Measurement took ")
+    assert lines[-1] == "Closing COM3"
+    assert lines[-6].startswith("PASS: ")
+
+
 # ---------- the slot must hold the calibration config/calibrations.toml expects ----------
 
 

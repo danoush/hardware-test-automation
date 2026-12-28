@@ -43,6 +43,7 @@ from core.calibration import (
 )
 from core.nanovna import (
     NanoVNA,
+    bandwidth_index,
     calibration_advice,
     missing_cal_flags,
     sweep_timeout_s,
@@ -166,6 +167,14 @@ def main(
         help="Serial port, e.g. COM6 (default: find the NanoVNA-H by asking "
         "each NanoVNA/tinySA USB port for 'info')",
     )
+    parser.add_argument(
+        "--ifbw",
+        type=int,
+        default=None,
+        metavar="HZ",
+        help="Set the IF bandwidth first, e.g. 30 (default: leave it as set). "
+        "It stays set afterwards: recall doesn't change it.",
+    )
     args = parser.parse_args(argv)
     label = args.label
     slot = args.slot
@@ -175,6 +184,11 @@ def main(
     limits = None
 
     # Config problems stop the run here, before the port opens.
+    if args.ifbw is not None:
+        try:
+            bandwidth_index(args.ifbw)
+        except ValueError as err:
+            raise SystemExit(f"--ifbw {args.ifbw}: {err}") from err
     cal_config = load_calibration_config()
     if part is not None:
         config = load_limits()
@@ -185,6 +199,7 @@ def main(
         port = find_port(open_vna, list_ports(), "NanoVNA-H")
         print(f"Found the NanoVNA-H on {port}")
 
+    wrap_up = []  # printed at the end, even after an error
     with open_vna(port) as vna:
         try:
             recall_reply = vna._query(f"recall {slot}")
@@ -195,6 +210,9 @@ def main(
 
             firmware_version = vna.identify()
             print(firmware_version)
+            if args.ifbw is not None:
+                vna.set_if_bandwidth(args.ifbw)
+                print(f"IF bandwidth set to {args.ifbw} Hz")
 
             cal_status = vna._query("cal")
             missing_cals = missing_cal_flags(cal_status)
@@ -246,7 +264,8 @@ def main(
                 timeout_s=sweep_timeout_s(POINTS, calibration.if_bandwidth_hz),
             )
             end = perf_counter()
-            print(f"Measurement took {end - start:.3f} seconds.")
+            # Said last, with where the files went, after the sweep's printout.
+            wrap_up.append(f"Measurement took {end - start:.3f} seconds.")
             measurement_time = datetime.now().astimezone()
 
             metadata = {
@@ -283,7 +302,7 @@ def main(
                 # The raw sweep is saved even if grading fails; the grading
                 # error still stops the script, after this.
                 save_sweep(output_path, result, metadata)
-                print(f"Saved sweep to {output_path}")
+                wrap_up.append(f"Saved sweep to {output_path}")
             cal_path = (
                 repo_root
                 / "data"
@@ -296,7 +315,7 @@ def main(
                 "firmware_version": firmware_version,
             }
             if save_calibration(cal_path, calibration.to_text(cal_extra)):
-                print(f"New calibration: saved its error terms to {cal_path}")
+                wrap_up.append(f"New calibration: saved its error terms to {cal_path}")
 
             # Calculate S21 in dB (Insertion Loss / Attenuation)
             s21_db = 20 * np.log10(np.abs(result.s21))
@@ -338,6 +357,10 @@ def main(
                     )
                 )
         finally:
+            if wrap_up:
+                print()
+            for line in wrap_up:
+                print(line)
             vna._query("resume")
             print(f"Closing {port}")
 

@@ -16,13 +16,19 @@ from pathlib import Path
 import numpy as np
 import pytest
 import serial
-from serial_fakes import TimeoutRecordingSerial, factory_for, replies_from_capture
+from serial_fakes import (
+    LateFakeSerial,
+    TimeoutRecordingSerial,
+    factory_for,
+    replies_from_capture,
+)
 
 from core.nanovna import (
     ERROR_TERMS,
     NanoVNA,
     NanoVNACalibration,
     SyncError,
+    bandwidth_index,
     calibration_advice,
     missing_cal_flags,
     parse_scan,
@@ -260,6 +266,113 @@ def test_the_sweep_timeout_grows_as_the_if_bandwidth_narrows(
     assert sweep_timeout_s(points, if_bandwidth_hz) == pytest.approx(wait_s, abs=0.001)
 
 
+# What `bandwidth N` printed on our NanoVNA-H, firmware 1.2.50 (Dec 27).
+BANDWIDTH_CAPTURE = {
+    3: b"bandwidth 3 (1000Hz)",
+    30: b"bandwidth 30 (129Hz)",
+    39: b"bandwidth 39 (100Hz)",
+    67: b"bandwidth 67 (58Hz)",
+    132: b"bandwidth 132 (30Hz)",
+    133: b"bandwidth 133 (29Hz)",
+}
+
+
+@pytest.mark.parametrize(
+    "if_bandwidth_hz, index",
+    [(1000, 3), (100, 39), (30, 132), (58, 67), (129, 30), (4000, 0), (7, 511)],
+)
+def test_bandwidth_index_picks_the_index_that_shows_that_bandwidth(
+    if_bandwidth_hz, index
+):
+    assert bandwidth_index(if_bandwidth_hz) == index
+
+
+@pytest.mark.parametrize(
+    "if_bandwidth_hz, message",
+    [
+        (300, "the nearest it can show is 307 Hz (index 12) or 285 Hz (index 13)"),
+        (5000, "the nearest it can show is 4000 Hz (index 0)"),
+        (6, "the nearest it can show is 7 Hz (index 511)"),  # the narrowest
+        (0, "at least 1 Hz"),
+    ],
+)
+def test_bandwidth_index_refuses_what_the_analyzer_cant_show(if_bandwidth_hz, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        bandwidth_index(if_bandwidth_hz)
+
+
+@pytest.mark.parametrize(
+    "if_bandwidth_hz, index", [(1000, 3), (129, 30), (100, 39), (58, 67), (30, 132)]
+)
+def test_set_if_bandwidth_sends_the_index_and_checks_the_captured_reply(
+    if_bandwidth_hz, index
+):
+    command = f"bandwidth {index}\r".encode()
+    reply = command + b"\n" + BANDWIDTH_CAPTURE[index] + b"\r\nch> "
+    vna, fake = connected_vna({command: reply})
+    vna.set_if_bandwidth(if_bandwidth_hz)
+    assert fake.written == [*HANDSHAKE, command]
+
+
+def test_set_if_bandwidth_refuses_a_reply_that_shows_another_bandwidth():
+    command = b"bandwidth 132\r"  # as if this firmware rounded differently
+    vna, _ = connected_vna({command: command + b"\nbandwidth 132 (29Hz)\r\nch> "})
+    with pytest.raises(
+        RuntimeError, match=re.escape("expected 'bandwidth 132 (30Hz)'")
+    ):
+        vna.set_if_bandwidth(30)
+
+
+def test_set_if_bandwidth_sends_nothing_for_a_bandwidth_it_cant_set():
+    vna, fake = connected_vna({})
+    with pytest.raises(ValueError, match="307 Hz"):
+        vna.set_if_bandwidth(300)
+    assert fake.written == HANDSHAKE
+
+
+def late_sweep_vna(finishes=True):
+    """A NanoVNA whose scan reply comes late (made-up timing): the echo at once,
+    then nothing until the shell has timed out, then the rows and the prompt,
+    unless `finishes` is False. The firmware prints a scan's rows only after
+    measuring every point."""
+    late = SCAN_REPLY[len(b"scan 50000 900000000 11 0b111\r\n") :] if finishes else b""
+    fake = LateFakeSerial(
+        {
+            WAKE: WAKE_REPLY,
+            INFO: INFO_REPLY,
+            SCAN_COMMAND: b"scan 50000 900000000 11 0b111\r\n",
+            b"version\r": b"version\r\n1.2.50\r\nch> ",
+        },
+        slow_command=SCAN_COMMAND,
+        late_part=late,
+    )
+    vna = NanoVNA("COM_TEST", serial_factory=factory_for(fake))
+    vna.connect()
+    return vna, fake
+
+
+def test_a_late_sweep_is_waited_out_so_the_next_command_stays_in_step(monkeypatch):
+    ticks = iter([100.0, 103.4])  # the late prompt comes 3.4 s after the timeout
+    monkeypatch.setattr("core.nanovna.perf_counter", lambda: next(ticks))
+    vna, fake = late_sweep_vna()
+    with pytest.raises(TimeoutError) as stop:
+        vna.measure(50e3, 900e6, 11)
+    assert stop.value.__notes__ == [
+        "The sweep finished 3.4 s after the timeout: 11 more lines arrived late."
+    ]
+    assert vna.identify() == "1.2.50"  # the next reply is its own, not late rows
+
+
+def test_a_sweep_that_never_finishes_is_still_reported_as_a_timeout():
+    vna, _ = late_sweep_vna(finishes=False)
+    with pytest.raises(TimeoutError) as stop:
+        vna.measure(50e3, 900e6, 11)
+    (note,) = stop.value.__notes__
+    assert note.startswith(
+        "It hadn't finished after another wait either: Still no prompt"
+    )
+
+
 @pytest.mark.parametrize("points, if_bandwidth_hz", [(101, 0), (101, -30), (0, 1000)])
 def test_the_sweep_timeout_refuses_impossible_settings(points, if_bandwidth_hz):
     with pytest.raises(ValueError, match="positive IF bandwidth"):
@@ -472,6 +585,7 @@ def test_calibration_reads_the_captured_slot_2():
     assert cal.s21offset_db == 0.0
     assert cal.power == 255
     assert cal.if_bandwidth_hz == 1000
+    assert cal.if_bandwidth_index == 3
     assert cal.harmonic_threshold_hz == 300000110
     assert cal.setting_problems() == []
     assert cal.fingerprint == SLOT2_FINGERPRINT
@@ -547,7 +661,7 @@ def test_setting_problems_name_each_setting_that_would_shift_the_data(
 def test_metadata_records_the_fingerprint_and_settings(power_line, expected):
     replies = with_reply(SLOT2_REPLIES, "power", b"power: 255", power_line)
     replies = with_reply(
-        replies, "bandwidth", b"bandwidth 3 (1000Hz)", b"bandwidth 1 (4000Hz)"
+        replies, "bandwidth", b"bandwidth 3 (1000Hz)", b"bandwidth 0 (4000Hz)"
     )
     cal = connected_vna(replies)[0].calibration()
     assert cal.metadata() == {
@@ -557,6 +671,7 @@ def test_metadata_records_the_fingerprint_and_settings(power_line, expected):
         "s21offset_db": "0",
         "power": expected,
         "if_bandwidth_hz": "4000",
+        "if_bandwidth_index": "0",
         "harmonic_threshold_hz": "300000110",
     }
 

@@ -41,6 +41,7 @@ can't change |S21| in dB; the S21 offset shifts it directly.
 import io
 import re
 from dataclasses import dataclass
+from time import perf_counter
 
 import numpy as np
 import serial
@@ -54,11 +55,19 @@ BOARD_PREFIX = "Board: NanoVNA-H"  # the first line of "info"
 MAX_POINTS = 101
 SCAN_OUTMASK = "0b111"  # bit 0: frequency, bit 1: S11, bit 2: S21
 # Per point the NanoVNA measures the reflection and the transmission channel,
-# each for about 1 / (IF bandwidth), and settles for a few ms. About 3 ms of
-# settling fits our 101-point sweeps at 1000 Hz, which take about 0.5 s; the
-# narrower bandwidths are an estimate, which each sweep's recorded duration
-# checks (the bench script's sweep_seconds).
+# each for about 1 / (IF bandwidth), and settles for a few ms. 3 ms of settling
+# fits all three bandwidths we've used: 101 points took about 0.5 s at 1000 Hz,
+# 2.33-2.34 s at 100 Hz and 7.02-7.03 s at 30 Hz (Dec 26-27), against 0.51,
+# 2.32 and 7.04 s from this.
 SETTLING_S_PER_POINT = 0.003
+# The IF bandwidth is set as an index N: the NanoVNA averages N + 1 blocks of
+# samples per point, so the bandwidth is 4000 / (N + 1) Hz (a 192 kHz ADC, 48
+# samples per block), and "bandwidth" shows it rounded down: "bandwidth 132
+# (30Hz)" is 30.08 Hz. Checked on 1.2.50 (Dec 27: N = 3, 30, 39, 67, 132 and 133
+# showed 1000, 129, 100, 58, 30 and 29 Hz) and in DiSlord's source, which keeps
+# only the index's low 9 bits, so N runs from 0 to 511.
+IF_BANDWIDTH_BASE_HZ = 4000
+MAX_BANDWIDTH_INDEX = 511
 
 
 def parse_scan(text: str, expected_points: int) -> SweepResult:
@@ -237,12 +246,39 @@ def _whole_number_after(text: str, prefix: str, command: str) -> int:
         ) from err
 
 
-def _parse_bandwidth(text: str) -> int:
-    """Return the IF bandwidth in Hz from "bandwidth"'s "bandwidth 3 (1000Hz)"."""
-    match = re.fullmatch(r"bandwidth \d+ \((\d+)Hz\)", text)
+def _parse_bandwidth(text: str) -> tuple[int, int]:
+    """Return (index, Hz) from "bandwidth"'s reply, e.g. "bandwidth 3 (1000Hz)"."""
+    match = re.fullmatch(r"bandwidth (\d+) \((\d+)Hz\)", text)
     if match is None:
         raise ValueError(f"'bandwidth' printed {text!r}; expected 'bandwidth N (NHz)'")
-    return int(match.group(1))
+    return int(match.group(1)), int(match.group(2))
+
+
+def bandwidth_index(if_bandwidth_hz: int) -> int:
+    """The "bandwidth" index N that makes the NanoVNA show exactly this many Hz.
+
+    Uses the firmware's own rule for a bandwidth given in hertz, N = 4000 // Hz
+    - 1 (cmd_bandwidth in DiSlord's main.c), capped at 511.
+
+    Raises:
+        ValueError: if no index shows exactly that bandwidth, naming the
+            nearest it can show: for 300 Hz, 307 Hz (index 12) or 285 Hz (13).
+    """
+    if if_bandwidth_hz < 1:
+        raise ValueError(
+            f"An IF bandwidth must be at least 1 Hz, got {if_bandwidth_hz}"
+        )
+    index = min(IF_BANDWIDTH_BASE_HZ // if_bandwidth_hz - 1, MAX_BANDWIDTH_INDEX)
+    if index >= 0 and IF_BANDWIDTH_BASE_HZ // (index + 1) == if_bandwidth_hz:
+        return index
+    nearby = sorted({min(max(i, 0), MAX_BANDWIDTH_INDEX) for i in (index, index + 1)})
+    shown = " or ".join(
+        f"{IF_BANDWIDTH_BASE_HZ // (i + 1)} Hz (index {i})" for i in nearby
+    )
+    raise ValueError(
+        f"The NanoVNA can't set exactly {if_bandwidth_hz} Hz; the nearest it can "
+        f"show is {shown}."
+    )
 
 
 # frozen=True and eq=False for the same reasons as SweepResult in core/vna.py.
@@ -260,8 +296,11 @@ class NanoVNACalibration:
         s21offset_db: an offset added to S21 ("s21offset"), in dB.
         power: output drive level, 0 to 3, or AUTO_POWER ("power").
         if_bandwidth_hz: IF bandwidth ("bandwidth"): narrower is quieter but slower.
+            The analyzer shows it rounded down: 30 is really 30.08 Hz.
         harmonic_threshold_hz: above this frequency the NanoVNA measures on its
             source's harmonics ("threshold").
+        if_bandwidth_index: the index the bandwidth is set by, which pins it
+            exactly (several indexes can show the same rounded-down hertz).
     """
 
     status: str
@@ -273,6 +312,7 @@ class NanoVNACalibration:
     power: int
     if_bandwidth_hz: int
     harmonic_threshold_hz: int
+    if_bandwidth_index: int | None = None
 
     def __post_init__(self) -> None:
         if set(self.terms) != set(ERROR_TERMS):
@@ -318,6 +358,11 @@ class NanoVNACalibration:
             "s21offset_db": f"{self.s21offset_db:g}",
             "power": "auto" if self.power == AUTO_POWER else str(self.power),
             "if_bandwidth_hz": str(self.if_bandwidth_hz),
+            **(
+                {}
+                if self.if_bandwidth_index is None
+                else {"if_bandwidth_index": str(self.if_bandwidth_index)}
+            ),
             "harmonic_threshold_hz": str(self.harmonic_threshold_hz),
         }
 
@@ -443,19 +488,46 @@ class NanoVNA(VNA):
             terms[name] = parse_error_term(
                 self._query(command), len(frequency_hz), command
             )
+        # Read in this order: the tests pin it (each command only reads).
+        edelay_s11_ps = _parse_number(self._query("edelay s11"), "edelay s11")
+        edelay_s21_ps = _parse_number(self._query("edelay s21"), "edelay s21")
+        s21offset_db = _parse_number(self._query("s21offset"), "s21offset")
+        power = _whole_number_after(self._query("power"), "power: ", "power")
+        bandwidth_now, if_bandwidth_hz = _parse_bandwidth(self._query("bandwidth"))
+        harmonic_threshold_hz = _whole_number_after(
+            self._query("threshold"), "current: ", "threshold"
+        )
         return NanoVNACalibration(
             status=status,
             frequency_hz=frequency_hz,
             terms=terms,
-            edelay_s11_ps=_parse_number(self._query("edelay s11"), "edelay s11"),
-            edelay_s21_ps=_parse_number(self._query("edelay s21"), "edelay s21"),
-            s21offset_db=_parse_number(self._query("s21offset"), "s21offset"),
-            power=_whole_number_after(self._query("power"), "power: ", "power"),
-            if_bandwidth_hz=_parse_bandwidth(self._query("bandwidth")),
-            harmonic_threshold_hz=_whole_number_after(
-                self._query("threshold"), "current: ", "threshold"
-            ),
+            edelay_s11_ps=edelay_s11_ps,
+            edelay_s21_ps=edelay_s21_ps,
+            s21offset_db=s21offset_db,
+            power=power,
+            if_bandwidth_hz=if_bandwidth_hz,
+            harmonic_threshold_hz=harmonic_threshold_hz,
+            if_bandwidth_index=bandwidth_now,
         )
+
+    def set_if_bandwidth(self, if_bandwidth_hz: int) -> None:
+        """Set the IF bandwidth ("bandwidth N") and check the reply shows it.
+
+        It's an analyzer-wide setting: it stays set after the run, and "recall"
+        doesn't change it.
+
+        Raises:
+            ValueError: if no index shows exactly that bandwidth (nothing is sent).
+            RuntimeError: if the reply doesn't show the index and bandwidth asked
+                for, e.g. on firmware that sets it another way.
+        """
+        index = bandwidth_index(if_bandwidth_hz)
+        reply = self._query(f"bandwidth {index}")
+        if _parse_bandwidth(reply) != (index, if_bandwidth_hz):
+            raise RuntimeError(
+                f"'bandwidth {index}' printed {reply!r}; expected "
+                f"'bandwidth {index} ({if_bandwidth_hz}Hz)'"
+            )
 
     def measure(
         self,
@@ -490,12 +562,36 @@ class NanoVNA(VNA):
                 f"Number of points must be between 2 and {MAX_POINTS}, got {points}"
             )
 
-        response_text = self._query(
-            f"scan {start_hz} {stop_hz} {points} {SCAN_OUTMASK}", timeout_s
-        )
+        try:
+            response_text = self._query(
+                f"scan {start_hz} {stop_hz} {points} {SCAN_OUTMASK}", timeout_s
+            )
+        except TimeoutError as err:
+            self._wait_out_late_sweep(err)
+            raise
         # The reply is the echoed command, then one line per point, then the prompt.
         # Remove the echo and prompt, then parse the remaining lines.
         return parse_scan(response_text, expected_points=points)
+
+    def _wait_out_late_sweep(self, err: TimeoutError) -> None:
+        """After a sweep times out, wait for its own prompt before going on.
+
+        The firmware prints a scan's rows only after measuring every point, so a
+        slow sweep's rows can still be coming, and they'd arrive as the reply to
+        the next command (the bench script's "resume"), turning the timeout into
+        a confusing sync error: the tinySA's Dec 16 stall. Waiting for the
+        prompt keeps the shell in step. Anything that goes wrong here becomes a
+        note on `err`, not a new error.
+        """
+        try:
+            started = perf_counter()
+            late = self._shell.wait_for_prompt()
+            err.add_note(
+                f"The sweep finished {perf_counter() - started:.1f} s after the "
+                f"timeout: {len(late.splitlines())} more lines arrived late."
+            )
+        except (OSError, ValueError) as wait_err:
+            err.add_note(f"It hadn't finished after another wait either: {wait_err}")
 
     def _query(self, command: str, timeout_s: float | None = None) -> str:
         """Send one shell command and return its output, waiting up to
