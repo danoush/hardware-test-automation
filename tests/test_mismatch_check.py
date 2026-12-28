@@ -282,3 +282,27 @@ def test_on_dec_26_the_corrected_10db_pad_stays_within_its_tolerance(capsys):
         "  corrected:   mean +0.031, worst +0.069 at 549.019 MHz, spread 0.121 dB",
         "  corrected:   mean +0.030, worst +0.075 at 576.018 MHz, spread 0.132 dB",
     ]
+
+
+DEC27 = REPO / "data" / "2026-12-27"
+
+
+def test_on_dec_27_the_reconnected_10db_pad_stays_near_its_tolerance(capsys):
+    # Runs 2-5, reconnected before each run, in the station's state after the
+    # switch, so the after-check gives port 2's reflection (data/2026-12-27/NOTES.md).
+    main(
+        [
+            "pad_10db",
+            str(DEC27),
+            "pad_10db_30hz_run[2-5]_*.csv",
+            "--thru",
+            "thru_check_after_*.csv",
+        ]
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("  corrected:")] == [
+        "  corrected:   mean -0.007, worst -0.099 at 675.013 MHz, spread 0.124 dB",
+        "  corrected:   mean +0.026, worst -0.082 at 675.013 MHz, spread 0.141 dB",
+        "  corrected:   mean +0.010, worst -0.094 at 675.013 MHz, spread 0.144 dB",
+        "  corrected:   mean -0.006, worst -0.103 at 675.013 MHz, spread 0.129 dB",
+    ]

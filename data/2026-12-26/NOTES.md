@@ -11,10 +11,10 @@ code `bb44bdd`. Evening files say `bb44bdd with uncommitted changes`: a fixed
 | Time | Files | IF bandwidth | What |
 | --- | --- | --- | --- |
 | 08:18:41 | `thru_check_081841` | 100 Hz | PASS (worst −0.053 dB at 675 MHz up to 676 MHz) |
-| 08:20–09:03 | `pad_<N>db_100hz_run1`, `run2` for each pad | 100 Hz | Every pad FAIL |
+| 08:20–09:03 | `pad_<N>db_100hz_run1`, `run2` for each pad | 100 Hz | Every pad FAIL; each pad unscrewed and screwed back on between its two runs |
 | 09:47:53 | `thru_timeout_test_094753` | 30 Hz | PASS (worst −0.091 dB at 675 MHz); a 30 Hz sweep finished inside the old 10 s timeout |
 | 19:37:54 | `thru_timeout_test_193754` | 30 Hz | PASS (worst +0.038 dB at 621 MHz) |
-| 19:55–21:21 | `pad_<N>db_30hz_run1`, `run2` for each pad | 30 Hz | Every pad FAIL; each pad stayed connected between its two runs |
+| 19:55–21:21 | `pad_<N>db_30hz_run1`, `run2` for each pad | 30 Hz | Every pad FAIL; every pad but the 1 dB stayed connected between its two runs |
 
 Errors below are measured loss minus nominal, in dB: negative means the pad
 reads light (less loss than nominal).
@@ -37,19 +37,21 @@ Run-to-run differences (rms of run 1 minus run 2, in dB):
 | Pad | Setting | Below 300 MHz | 300–676 MHz | 700–900 MHz |
 | --- | --- | --- | --- | --- |
 | 20 dB | 1000 Hz (Dec 25, reconnected) | 0.014 | 0.085 | 0.290 |
-| 20 dB | 100 Hz | 0.004 | 0.043 | 0.129 |
-| 20 dB | 30 Hz | 0.001 | 0.019 | 0.044 |
+| 20 dB | 100 Hz (reconnected) | 0.004 | 0.043 | 0.129 |
+| 20 dB | 30 Hz (left connected) | 0.001 | 0.019 | 0.044 |
 | 10 dB | 1000 Hz (Dec 25, reconnected) | 0.018 | 0.037 | 0.067 |
-| 10 dB | 100 Hz | 0.005 | 0.016 | 0.029 |
-| 10 dB | 30 Hz | 0.001 | 0.006 | 0.017 |
-| 1–6 dB | 100 Hz | 0.003–0.022 | 0.006–0.034 | 0.018–0.052 |
-| 1–6 dB | 30 Hz | 0.001–0.005 | 0.003–0.013 | 0.005–0.026 |
+| 10 dB | 100 Hz (reconnected) | 0.005 | 0.016 | 0.029 |
+| 10 dB | 30 Hz (left connected) | 0.001 | 0.006 | 0.017 |
+| 1–6 dB | 100 Hz (reconnected) | 0.003–0.022 | 0.006–0.034 | 0.018–0.052 |
+| 1–6 dB | 30 Hz (the 1 dB pad reconnected) | 0.001–0.005 | 0.003–0.013 | 0.005–0.026 |
 
-The Dec 25 pairs were reconnected between runs and the 30 Hz pairs weren't, so
-part of the drop is the connection. The notes don't say whether the 100 Hz pads
-were reconnected. Below 300 MHz they agree within 0.003–0.006 dB rms (0.022 for
-the 1 dB pad), which suggests they weren't. At 30 Hz, noise is under 0.02 dB
-below 676 MHz on every pad, so it's no longer what limits the station there.
+The Dec 25 and 100 Hz pairs were reconnected between runs; at 30 Hz only the
+1 dB pad was. Reconnection adds little: below 676 MHz the reconnected 100 Hz
+pairs of the 2, 3, 6 and 10 dB pads agree within 0.003–0.016 dB rms, and the
+1 dB pad's within 0.034. Dec 27's five reconnections of the 10 dB pad agree
+within about 0.02 dB per point ([notes](../2026-12-27/NOTES.md)). At 30 Hz,
+noise is under 0.02 dB below 676 MHz on every pad, so it's no longer what limits
+the station there.
 
 ## The pads' own attenuation
 
@@ -102,12 +104,12 @@ thru check for port 2's reflection:
 
 ## Morning against evening
 
-Each pad was reconnected between the sessions. At 50 kHz the two sessions
-agree within 0.013 dB. Higher up they move apart, the evening reading more loss:
+The NanoVNA was moved and set back up between the sessions, and each pad was
+reconnected. At 50 kHz the two sessions agree within 0.013 dB. Higher up they
+move apart, the evening reading more loss:
 
 - From 300 to 676 MHz the evening reads 0.02–0.08 dB heavier (all but the 1 dB
-  pad), while the thru check there moved by only 0.01–0.04 dB, so part of it is
-  the reconnections.
+  pad), while the thru check there moved by only 0.01–0.04 dB.
 - From 700 to 900 MHz the pads read 0.04–0.13 dB heavier, and the thru check
   0.16–0.20 dB heavier too. That points at the station.
 - Below 300 MHz the sessions agree within about 0.02 dB, except the 3 dB pad (0.05 dB).
@@ -115,9 +117,10 @@ agree within 0.013 dB. Higher up they move apart, the evening reading more loss:
   close the gap. That reflection moved by at most 0.012 (linear), so it isn't
   the bounce.
 
-Below 676 MHz this is now the largest term: up to about 0.08 dB, against under
-0.02 dB of noise. Back-to-back reconnections of one pad, ideally with a torque
-wrench, would show how much of it the connection alone causes.
+It isn't the reconnections, which move a pad by about 0.01 dB (above). It's an
+error in the analyzer that moves, which Dec 27 caught moving between two runs. Below
+676 MHz this is now the largest term, up to about 0.08 dB, against under 0.02 dB
+of noise and about 0.01 dB of reconnection.
 
 ## Above 676 MHz, the calibration doesn't reproduce its own thru
 
@@ -133,11 +136,13 @@ slot 4 read (mean |S21|, where 0 dB is right):
 | Dec 26 19:37 | 30 Hz | −0.079 | −0.153 |
 
 Below 676 MHz the same five checks agree within 0.04 dB on average. So above
-676 MHz this calibration carries an offset of about +0.1 dB, plus up to 0.2 dB
-of movement within a day, and no check sees either. The cause is unknown. Noise
-can't explain a mean offset this size, and the offset is there at all three
-bandwidths. Any pad reading above 676 MHz on slot 4 carries this uncertainty.
-The 0.4–0.5 dB drop at auto drive (Dec 25) is still well outside it.
+676 MHz the station's reading of its own thru moves by up to about 0.2 dB, and
+the thru limit doesn't see it. Dec 27 showed how: each of these checks is the same
+error pattern in a different amount, its shape follows the analyzer's frequency
+plan, and it can hold still for minutes (back-to-back checks agree within
+0.013 dB; [notes](../2026-12-27/NOTES.md)). Any pad reading above 676 MHz on
+slot 4 carries this uncertainty unless the amount is known. The 0.4–0.5 dB
+drop at auto drive (Dec 25) is still well outside it.
 
 ## Commands
 
