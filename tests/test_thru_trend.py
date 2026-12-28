@@ -1,0 +1,129 @@
+"""Tests for scripts/thru_trend.py, on the real Dec 27 and Dec 28 thru checks and
+on copies of them (two copies have edited headers or data, and say so)."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from core.sweep_file import load_sweep, save_sweep
+from core.vna import SweepResult
+from scripts.thru_trend import main
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+DEC27 = DATA / "2026-12-27"
+WARMUP = DATA / "2026-12-28"
+COLUMNS = (
+    "time      minutes  IF bandwidth  result       50 kHz     <300 MHz  300-676 MHz"
+    "  700-900 MHz"
+)
+
+
+def test_the_warm_up_log(capsys):
+    main([str(WARMUP), "warmup_*.csv"])
+    assert capsys.readouterr().out.splitlines() == [
+        "Calibration bb6f9564d9b1: 13 thru checks, 2026-12-28 04:47:48 to 05:49:20;"
+        " mean |S21| in dB, 0 is right",
+        COLUMNS,
+        "04:47:48      0.0        100 Hz  PASS         +0.012       +0.016       -0.025       -0.177",
+        "04:52:56      5.1        100 Hz  PASS         +0.009       +0.015       +0.004       -0.047",
+        "04:58:04     10.3        100 Hz  PASS         +0.009       +0.015       +0.016       +0.016",
+        "05:03:11     15.4        100 Hz  PASS         +0.008       +0.016       +0.027       +0.056",
+        "05:08:19     20.5        100 Hz  PASS         +0.008       +0.016       +0.031       +0.076",
+        "05:13:27     25.6        100 Hz  PASS         +0.007       +0.015       +0.031       +0.075",
+        "05:18:34     30.8        100 Hz  PASS         +0.006       +0.014       +0.029       +0.077",
+        "05:23:42     35.9        100 Hz  PASS         +0.006       +0.014       +0.030       +0.077",
+        "05:28:50     41.0        100 Hz  PASS         +0.005       +0.013       +0.025       +0.060",
+        "05:33:57     46.1        100 Hz  PASS         +0.007       +0.015       +0.028       +0.067",
+        "05:39:05     51.3        100 Hz  PASS         +0.007       +0.015       +0.028       +0.064",
+        "05:44:13     56.4        100 Hz  PASS         +0.007       +0.015       +0.030       +0.067",
+        "05:49:20     61.5        100 Hz  PASS         +0.007       +0.015       +0.031       +0.068",
+    ]
+
+
+def test_rows_come_in_the_order_measured_not_the_order_of_the_names(capsys):
+    # By name, thru_check_after_071031 sorts before thru_check_before_063658.
+    main([str(DEC27), "thru_*.csv"])
+    assert capsys.readouterr().out.splitlines() == [
+        "Calibration bb6f9564d9b1: 4 thru checks, 2026-12-27 01:55:44 to 07:10:31;"
+        " mean |S21| in dB, 0 is right",
+        COLUMNS,
+        "01:55:44      0.0        100 Hz  PASS         +0.012       -0.006       -0.036       -0.159",
+        "01:56:23      0.7        100 Hz  PASS         +0.011       -0.007       -0.036       -0.152",
+        "06:36:58    281.2         30 Hz  PASS         +0.014       -0.003       -0.040       -0.176",
+        "07:10:31    314.8         30 Hz  PASS         +0.008       +0.014       +0.026       +0.086",
+    ]
+
+
+def test_checks_on_different_days_show_both_dates(tmp_path, capsys):
+    shutil.copy(DEC27 / "thru_check_after_071031.csv", tmp_path)
+    shutil.copy(WARMUP / "warmup_00_044748.csv", tmp_path)
+    main([str(tmp_path), "*.csv"])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == (
+        "Calibration bb6f9564d9b1: 2 thru checks, 2026-12-27 07:10:31 to "
+        "2026-12-28 04:47:48; mean |S21| in dB, 0 is right"
+    )
+    assert lines[3].startswith("04:47:48   1297.3")
+
+
+@pytest.mark.parametrize(
+    "folder, pattern, message",
+    [
+        (
+            DEC27,
+            "*.csv",
+            "pad_10db_30hz_run1_063907.csv isn't a graded thru check (part: pad_10db)",
+        ),
+        (
+            DATA / "2026-11-19",
+            "thru_115311.csv",
+            "thru_115311.csv isn't a graded thru check (part: none)",
+        ),
+        (WARMUP, "nothing_*.csv", f"No files match 'nothing_*.csv' in {WARMUP}"),
+    ],
+)
+def test_it_refuses(folder, pattern, message):
+    with pytest.raises(SystemExit) as stop:
+        main([str(folder), pattern])
+    assert str(stop.value) == message
+
+
+def test_it_refuses_thru_checks_on_two_calibrations(tmp_path):
+    shutil.copy(DATA / "2026-12-22" / "thru_check_073441.csv", tmp_path)  # slot 2
+    shutil.copy(WARMUP / "warmup_00_044748.csv", tmp_path)  # slot 4
+    with pytest.raises(SystemExit) as stop:
+        main([str(tmp_path), "*.csv"])
+    assert str(stop.value) == (
+        "These thru checks were measured on 2 calibrations (0ae4dddd085c: 1 file, "
+        "bb6f9564d9b1: 1 file); a trend across calibrations would mix a "
+        "calibration change with drift"
+    )
+
+
+def test_it_refuses_a_thru_check_without_a_fingerprint(tmp_path):
+    # A copy of a real check with its fingerprint taken out of the header.
+    sweep, metadata = load_sweep(WARMUP / "warmup_01_045256.csv")
+    del metadata["cal_fingerprint"]
+    save_sweep(tmp_path / "no_fingerprint.csv", sweep, metadata)
+    with pytest.raises(SystemExit) as stop:
+        main([str(tmp_path), "*.csv"])
+    assert str(stop.value) == (
+        "no_fingerprint.csv records no calibration fingerprint (saved before Dec 15),"
+        " so it can't be shown to share a calibration with the others"
+    )
+
+
+def test_it_refuses_a_thru_check_swept_at_other_frequencies(tmp_path):
+    shutil.copy(WARMUP / "warmup_00_044748.csv", tmp_path)
+    sweep, metadata = load_sweep(WARMUP / "warmup_01_045256.csv")
+    shifted = SweepResult(
+        frequency_hz=sweep.frequency_hz + 1.0, s11=sweep.s11, s21=sweep.s21
+    )
+    metadata["label"] = "SIMULATED: warmup_01's data at frequencies moved by 1 Hz"
+    save_sweep(tmp_path / "shifted.csv", shifted, metadata)
+    with pytest.raises(SystemExit) as stop:
+        main([str(tmp_path), "*.csv"])
+    assert str(stop.value) == (
+        "shifted.csv was swept at other frequencies than warmup_00_044748.csv"
+    )

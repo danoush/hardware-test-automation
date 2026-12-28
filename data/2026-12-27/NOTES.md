@@ -20,10 +20,10 @@ others came 2–3 minutes apart.
 The sweeps took 2.33 and 2.34 s at 100 Hz and 6.97–7.04 s at 30 Hz. The
 timeout's estimate is 2.32 and 7.04 s (`sweep_timeout_s()` in
 `core/nanovna.py`), so about 3 ms of settling per point fits all three
-bandwidths used so far. The analyzer shows bandwidths rounded down, so "30 Hz"
-is 30.08 Hz at index 132 (what `--ifbw 30` sets) or 30.30 Hz at index 131 (the
-menu's 30 Hz in DiSlord's source; unverified on 1.2.50). Headers didn't record
-the index until Dec 27's code.
+bandwidths used so far. The analyzer shows bandwidths rounded down, so indexes
+129 to 132 all show "30 Hz". Today's 30 Hz, chosen on the screen, was the menu's:
+index 131, 30.30 Hz (checked Dec 28). Headers didn't record the index until
+Dec 27's code.
 
 ## The pad's own reconnection repeats within about 0.02 dB
 
@@ -128,6 +128,12 @@ Candidates for what varies it, most likely first:
 2. The supply: the battery charging or not.
 3. A joint or a cable: unlikely now, since neither can make the step at
    300 MHz.
+
+**Dec 28:** a cold-start log confirmed the first: from power-on the error climbs
+with a time constant of about 6 minutes and holds after about 20, with the same
+shape ([notes](../2026-12-28/NOTES.md)). The log also shows the warm-up changes
+nothing below 300 MHz, so the flat +0.013 to +0.016 dB there in the table above
+most likely came from reconnecting the thru, not from the analyzer.
 
 ## What it leaves standing
 

@@ -2,7 +2,8 @@
 
 Everything ran on slot 4 (`bb6f9564d9b1`, the Dec 25 calibration at the lowest
 drive, `power: 0`), with the usual thru setup. The IF bandwidth was set on the
-analyzer, 100 Hz in the morning and 30 Hz in the evening. It isn't stored with a
+analyzer, 100 Hz in the morning and 30 Hz in the evening (the menu's 30 Hz is
+index 131, 30.30 Hz, checked Dec 28). It isn't stored with a
 calibration slot, so `recall 4` left it as set (in DiSlord's firmware source it's
 an analyzer-wide setting), and every header records it. Morning files record
 code `bb44bdd`. Evening files say `bb44bdd with uncommitted changes`: a fixed
@@ -140,8 +141,10 @@ Below 676 MHz the same five checks agree within 0.04 dB on average. So above
 the thru limit doesn't see it. Dec 27 showed how: each of these checks is the same
 error pattern in a different amount, its shape follows the analyzer's frequency
 plan, and it can hold still for minutes (back-to-back checks agree within
-0.013 dB; [notes](../2026-12-27/NOTES.md)). Any pad reading above 676 MHz on
-slot 4 carries this uncertainty unless the amount is known. The 0.4–0.5 dB
+0.013 dB; [notes](../2026-12-27/NOTES.md)). Dec 28 showed it's the analyzer
+warming up: from power-on it climbs for about 20 minutes, then holds
+([notes](../2026-12-28/NOTES.md)). Any pad reading above 676 MHz on slot 4
+carries this uncertainty unless the analyzer was warm or the amount is known. The 0.4–0.5 dB
 drop at auto drive (Dec 25) is still well outside it.
 
 ## Commands
