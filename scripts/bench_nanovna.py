@@ -42,8 +42,8 @@ from core.calibration import (
     save_calibration,
 )
 from core.nanovna import (
+    MENU_IF_BANDWIDTHS,
     NanoVNA,
-    bandwidth_index,
     calibration_advice,
     missing_cal_flags,
     sweep_timeout_s,
@@ -170,10 +170,13 @@ def main(
     parser.add_argument(
         "--ifbw",
         type=int,
+        choices=MENU_IF_BANDWIDTHS,
         default=None,
         metavar="HZ",
-        help="Set the IF bandwidth first, e.g. 30 (default: leave it as set). "
-        "It stays set afterwards: recall doesn't change it.",
+        help="Set the IF bandwidth first to one of the analyzer menu's "
+        "(4000, 2000, 1000, 333, 100 or 30 Hz), at the index the menu uses "
+        "(default: leave it as set). It stays set afterwards: recall doesn't "
+        "change it.",
     )
     args = parser.parse_args(argv)
     label = args.label
@@ -184,11 +187,6 @@ def main(
     limits = None
 
     # Config problems stop the run here, before the port opens.
-    if args.ifbw is not None:
-        try:
-            bandwidth_index(args.ifbw)
-        except ValueError as err:
-            raise SystemExit(f"--ifbw {args.ifbw}: {err}") from err
     cal_config = load_calibration_config()
     if part is not None:
         config = load_limits()

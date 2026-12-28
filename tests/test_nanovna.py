@@ -25,6 +25,8 @@ from serial_fakes import (
 
 from core.nanovna import (
     ERROR_TERMS,
+    IF_BANDWIDTH_BASE_HZ,
+    MENU_IF_BANDWIDTHS,
     NanoVNA,
     NanoVNACalibration,
     SyncError,
@@ -266,12 +268,15 @@ def test_the_sweep_timeout_grows_as_the_if_bandwidth_narrows(
     assert sweep_timeout_s(points, if_bandwidth_hz) == pytest.approx(wait_s, abs=0.001)
 
 
-# What `bandwidth N` printed on our NanoVNA-H, firmware 1.2.50 (Dec 27).
+# What `bandwidth N` printed on our NanoVNA-H, firmware 1.2.50 (Dec 27), plus
+# what plain `bandwidth` printed after choosing 30 Hz on the screen (Dec 28),
+# in the same format.
 BANDWIDTH_CAPTURE = {
     3: b"bandwidth 3 (1000Hz)",
     30: b"bandwidth 30 (129Hz)",
     39: b"bandwidth 39 (100Hz)",
     67: b"bandwidth 67 (58Hz)",
+    131: b"bandwidth 131 (30Hz)",
     132: b"bandwidth 132 (30Hz)",
     133: b"bandwidth 133 (29Hz)",
 }
@@ -279,31 +284,40 @@ BANDWIDTH_CAPTURE = {
 
 @pytest.mark.parametrize(
     "if_bandwidth_hz, index",
-    [(1000, 3), (100, 39), (30, 132), (58, 67), (129, 30), (4000, 0), (7, 511)],
+    [(4000, 0), (2000, 1), (1000, 3), (333, 11), (100, 39), (30, 131)],
 )
-def test_bandwidth_index_picks_the_index_that_shows_that_bandwidth(
-    if_bandwidth_hz, index
-):
+def test_bandwidth_index_is_the_index_the_menu_sets(if_bandwidth_hz, index):
     assert bandwidth_index(if_bandwidth_hz) == index
 
 
-@pytest.mark.parametrize(
-    "if_bandwidth_hz, message",
-    [
-        (300, "the nearest it can show is 307 Hz (index 12) or 285 Hz (index 13)"),
-        (5000, "the nearest it can show is 4000 Hz (index 0)"),
-        (6, "the nearest it can show is 7 Hz (index 511)"),  # the narrowest
-        (0, "at least 1 Hz"),
-    ],
-)
-def test_bandwidth_index_refuses_what_the_analyzer_cant_show(if_bandwidth_hz, message):
-    with pytest.raises(ValueError, match=re.escape(message)):
+def test_each_menu_index_shows_its_bandwidth():
+    # "bandwidth" shows 4000 / (index + 1) rounded down, as captured above.
+    for if_bandwidth_hz, index in MENU_IF_BANDWIDTHS.items():
+        assert IF_BANDWIDTH_BASE_HZ // (index + 1) == if_bandwidth_hz
+
+
+def test_the_menus_30hz_is_one_of_four_indexes_that_show_30hz():
+    # Why the index is recorded: 129 to 132 all show "30Hz"; 132 and 133 were
+    # captured on Dec 27 showing 30 and 29.
+    assert [i for i in range(512) if IF_BANDWIDTH_BASE_HZ // (i + 1) == 30] == [
+        129,
+        130,
+        131,
+        132,
+    ]
+
+
+@pytest.mark.parametrize("if_bandwidth_hz", [300, 129, 58, 10, 0])
+def test_bandwidth_index_refuses_what_the_menu_doesnt_offer(if_bandwidth_hz):
+    with pytest.raises(ValueError) as error:
         bandwidth_index(if_bandwidth_hz)
+    assert str(error.value) == (
+        f"The NanoVNA's menu doesn't offer {if_bandwidth_hz} Hz; it offers 4000, "
+        "2000, 1000, 333, 100 and 30 Hz."
+    )
 
 
-@pytest.mark.parametrize(
-    "if_bandwidth_hz, index", [(1000, 3), (129, 30), (100, 39), (58, 67), (30, 132)]
-)
+@pytest.mark.parametrize("if_bandwidth_hz, index", [(1000, 3), (100, 39), (30, 131)])
 def test_set_if_bandwidth_sends_the_index_and_checks_the_captured_reply(
     if_bandwidth_hz, index
 ):
@@ -314,18 +328,26 @@ def test_set_if_bandwidth_sends_the_index_and_checks_the_captured_reply(
     assert fake.written == [*HANDSHAKE, command]
 
 
-def test_set_if_bandwidth_refuses_a_reply_that_shows_another_bandwidth():
-    command = b"bandwidth 132\r"  # as if this firmware rounded differently
-    vna, _ = connected_vna({command: command + b"\nbandwidth 132 (29Hz)\r\nch> "})
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"bandwidth 131 (29Hz)",  # as if this firmware rounded differently
+        b"bandwidth 3 (1000Hz)",  # as if it ignored the index
+        b"bandwidth 132 (30Hz)",  # the same hertz at another index
+    ],
+)
+def test_set_if_bandwidth_refuses_a_reply_that_shows_another_setting(reply):
+    command = b"bandwidth 131\r"
+    vna, _ = connected_vna({command: command + b"\n" + reply + b"\r\nch> "})
     with pytest.raises(
-        RuntimeError, match=re.escape("expected 'bandwidth 132 (30Hz)'")
+        RuntimeError, match=re.escape("expected 'bandwidth 131 (30Hz)'")
     ):
         vna.set_if_bandwidth(30)
 
 
-def test_set_if_bandwidth_sends_nothing_for_a_bandwidth_it_cant_set():
+def test_set_if_bandwidth_sends_nothing_for_a_bandwidth_the_menu_doesnt_offer():
     vna, fake = connected_vna({})
-    with pytest.raises(ValueError, match="307 Hz"):
+    with pytest.raises(ValueError, match="doesn't offer 300 Hz"):
         vna.set_if_bandwidth(300)
     assert fake.written == HANDSHAKE
 

@@ -62,12 +62,17 @@ SCAN_OUTMASK = "0b111"  # bit 0: frequency, bit 1: S11, bit 2: S21
 SETTLING_S_PER_POINT = 0.003
 # The IF bandwidth is set as an index N: the NanoVNA averages N + 1 blocks of
 # samples per point, so the bandwidth is 4000 / (N + 1) Hz (a 192 kHz ADC, 48
-# samples per block), and "bandwidth" shows it rounded down: "bandwidth 132
-# (30Hz)" is 30.08 Hz. Checked on 1.2.50 (Dec 27: N = 3, 30, 39, 67, 132 and 133
-# showed 1000, 129, 100, 58, 30 and 29 Hz) and in DiSlord's source, which keeps
-# only the index's low 9 bits, so N runs from 0 to 511.
+# samples per block), and "bandwidth" shows it rounded down, so several indexes
+# show the same number: 129 to 132 all show "30Hz". Checked on 1.2.50 (Dec 27:
+# N = 3, 30, 39, 67, 132 and 133 showed 1000, 129, 100, 58, 30 and 29 Hz) and in
+# DiSlord's source, which keeps only the index's low 9 bits (N from 0 to 511).
 IF_BANDWIDTH_BASE_HZ = 4000
-MAX_BANDWIDTH_INDEX = 511
+# The bandwidths on the analyzer's own menu, and the index the menu sets for
+# each (BANDWIDTH_4000 to BANDWIDTH_30 in DiSlord's nanovna.h). Checked on
+# 1.2.50 Dec 28: after choosing 30 Hz on the screen, "bandwidth" printed
+# "bandwidth 131 (30Hz)", so the menu's 30 Hz is 30.30 Hz. 1000 and 100 Hz
+# each have only one index that shows them.
+MENU_IF_BANDWIDTHS = {4000: 0, 2000: 1, 1000: 3, 333: 11, 100: 39, 30: 131}
 
 
 def parse_scan(text: str, expected_points: int) -> SweepResult:
@@ -255,30 +260,22 @@ def _parse_bandwidth(text: str) -> tuple[int, int]:
 
 
 def bandwidth_index(if_bandwidth_hz: int) -> int:
-    """The "bandwidth" index N that makes the NanoVNA show exactly this many Hz.
+    """The "bandwidth" index the analyzer's menu sets for this bandwidth.
 
-    Uses the firmware's own rule for a bandwidth given in hertz, N = 4000 // Hz
-    - 1 (cmd_bandwidth in DiSlord's main.c), capped at 511.
+    The menu's index, so a run set from Python matches one set on the screen:
+    "30 Hz" could be any of four indexes, and the menu's is 131.
 
     Raises:
-        ValueError: if no index shows exactly that bandwidth, naming the
-            nearest it can show: for 300 Hz, 307 Hz (index 12) or 285 Hz (13).
+        ValueError: for a bandwidth the menu doesn't offer, listing the ones it
+            does.
     """
-    if if_bandwidth_hz < 1:
+    if if_bandwidth_hz not in MENU_IF_BANDWIDTHS:
+        offered = [str(hz) for hz in MENU_IF_BANDWIDTHS]
         raise ValueError(
-            f"An IF bandwidth must be at least 1 Hz, got {if_bandwidth_hz}"
+            f"The NanoVNA's menu doesn't offer {if_bandwidth_hz} Hz; it offers "
+            f"{', '.join(offered[:-1])} and {offered[-1]} Hz."
         )
-    index = min(IF_BANDWIDTH_BASE_HZ // if_bandwidth_hz - 1, MAX_BANDWIDTH_INDEX)
-    if index >= 0 and IF_BANDWIDTH_BASE_HZ // (index + 1) == if_bandwidth_hz:
-        return index
-    nearby = sorted({min(max(i, 0), MAX_BANDWIDTH_INDEX) for i in (index, index + 1)})
-    shown = " or ".join(
-        f"{IF_BANDWIDTH_BASE_HZ // (i + 1)} Hz (index {i})" for i in nearby
-    )
-    raise ValueError(
-        f"The NanoVNA can't set exactly {if_bandwidth_hz} Hz; the nearest it can "
-        f"show is {shown}."
-    )
+    return MENU_IF_BANDWIDTHS[if_bandwidth_hz]
 
 
 # frozen=True and eq=False for the same reasons as SweepResult in core/vna.py.
@@ -296,7 +293,7 @@ class NanoVNACalibration:
         s21offset_db: an offset added to S21 ("s21offset"), in dB.
         power: output drive level, 0 to 3, or AUTO_POWER ("power").
         if_bandwidth_hz: IF bandwidth ("bandwidth"): narrower is quieter but slower.
-            The analyzer shows it rounded down: 30 is really 30.08 Hz.
+            The analyzer shows it rounded down: the menu's 30 is 30.30 Hz.
         harmonic_threshold_hz: above this frequency the NanoVNA measures on its
             source's harmonics ("threshold").
         if_bandwidth_index: the index the bandwidth is set by, which pins it
@@ -517,7 +514,7 @@ class NanoVNA(VNA):
         doesn't change it.
 
         Raises:
-            ValueError: if no index shows exactly that bandwidth (nothing is sent).
+            ValueError: for a bandwidth the menu doesn't offer (nothing is sent).
             RuntimeError: if the reply doesn't show the index and bandwidth asked
                 for, e.g. on firmware that sets it another way.
         """
