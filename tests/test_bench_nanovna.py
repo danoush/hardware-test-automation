@@ -517,8 +517,10 @@ def test_a_calibration_that_fails_the_thru_isnt_offered_for_recording(tmp_path, 
     out = capsys.readouterr().out
     assert "FAIL: worst error -0.290 dB" in out
     assert (
-        "The thru failed on slot 2's changed calibration: recalibrate the slot, "
-        "then check it again."
+        "The thru failed on slot 2's changed calibration. Check that the thru "
+        "alone is connected, with no standard or pad left in the path, and run "
+        "the check again; if it still fails, recalibrate the slot, then check it "
+        "again."
     ) in out
     assert "[nanovna.slots" not in out
     (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
@@ -564,8 +566,8 @@ def test_the_thru_on_the_unverified_calibration_is_recorded_as_unverified(
     out = capsys.readouterr().out
     assert "Slot 0's calibration is unverified: measuring the thru to vet it" in out
     assert (
-        "The thru failed on slot 0's unverified calibration: recalibrate the "
-        "slot, then check it again."
+        "The thru failed on slot 0's unverified calibration. Check that the thru "
+        "alone is connected"
     ) in out
     (sweep_file,) = tmp_path.glob("data/20*/factory_*.csv")
     metadata = load_sweep(sweep_file)[1]

@@ -1,6 +1,7 @@
 """Tests for scripts/thru_trend.py, on the real Dec 27 and Dec 28 thru checks and
 on copies of them (two copies have edited headers or data, and say so)."""
 
+import math
 import shutil
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import pytest
 
 from core.sweep_file import load_sweep, save_sweep
 from core.vna import SweepResult
-from scripts.thru_trend import main
+from scripts.thru_trend import BANDS, main, plot_trend
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 DEC27 = DATA / "2026-12-27"
@@ -20,7 +21,8 @@ COLUMNS = (
 
 
 def test_the_warm_up_log(capsys):
-    main([str(WARMUP), "warmup_*.csv"])
+    # The morning's cold start: files saved at 04:xx and 05:xx.
+    main([str(WARMUP), "warmup_*_0[45]????.csv"])
     assert capsys.readouterr().out.splitlines() == [
         "Calibration bb6f9564d9b1: 13 thru checks, 2026-12-28 04:47:48 to 05:49:20;"
         " mean |S21| in dB, 0 is right",
@@ -127,3 +129,44 @@ def test_it_refuses_a_thru_check_swept_at_other_frequencies(tmp_path):
     assert str(stop.value) == (
         "shifted.csv was swept at other frequencies than warmup_00_044748.csv"
     )
+
+
+def test_plot_writes_a_png_and_says_where(tmp_path, capsys):
+    # The second cold start and the warm restart, as in the README.
+    png = tmp_path / "plots" / "trend.png"
+    main([str(WARMUP), "*_1[01]????.csv", "--plot", str(png)])
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Calibration bb6f9564d9b1: 18 thru checks, ")
+    assert out[-1] == f"Saved the plot to {png}"
+    assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_plot_draws_each_band_with_its_numbers(tmp_path):
+    minutes = [0.0, 5.0, 10.0]
+    means = [
+        [0.01, 0.02, -0.03, -0.18],
+        [0.01, 0.02, 0.00, -0.05],
+        [0.01, 0.02, 0.03, 0.07],
+    ]
+    fig = plot_trend(minutes, means, "made-up numbers", tmp_path / "trend.png")
+    lines = [
+        line
+        for line in fig.axes[0].get_lines()
+        if line.get_label() in {band for band, _, _ in BANDS}
+    ]
+    assert [line.get_label() for line in lines] == [band for band, _, _ in BANDS]
+    for column, line in enumerate(lines):
+        assert list(line.get_xdata()) == minutes
+        assert list(line.get_ydata()) == [row[column] for row in means]
+    # Each band is labeled at the right, as well as in the legend.
+    labels = {text.get_text() for text in fig.axes[0].texts}
+    assert labels == {band for band, _, _ in BANDS}
+
+
+def test_plot_leaves_out_a_band_with_no_points(tmp_path):
+    nan = math.nan
+    means = [[nan, 0.02, 0.03, 0.07], [nan, 0.02, 0.03, 0.06]]
+    fig = plot_trend([0.0, 5.0], means, "made-up numbers", tmp_path / "trend.png")
+    drawn = [line.get_label() for line in fig.axes[0].get_lines()]
+    assert "50 kHz" not in drawn
+    assert {"<300 MHz", "300-676 MHz", "700-900 MHz"} <= set(drawn)

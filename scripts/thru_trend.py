@@ -1,10 +1,14 @@
-"""Usage: python scripts/thru_trend.py <folder> <pattern>
+"""Usage: python scripts/thru_trend.py <folder> <pattern> [--plot <png>]
 
 Shows how saved thru checks move over time, with no hardware: one row per
 file, in the order they were measured, with the mean |S21| in four bands, in
-dB (0 is right). Made for the Dec 28 warm-up log:
+dB (0 is right). `--plot` also draws the four bands against time as a PNG.
+Made for the Dec 28 warm-up logs. File names end in the time saved, as
+HHMMSS, and the four ?s make the pattern match its hour: "*_1[01]*.csv"
+would also take the morning's checks numbered 10 and 11.
 
-    python scripts/thru_trend.py data/2026-12-28 "warmup_*.csv"
+    python scripts/thru_trend.py data/2026-12-28 "warmup_*_0[45]????.csv"
+    python scripts/thru_trend.py data/2026-12-28 "*_1[01]????.csv" --plot docs/warmup_dec28.png
 
 It only reads graded thru checks that record a calibration fingerprint, and it
 refuses checks on different calibrations (a calibration change would look like
@@ -30,6 +34,12 @@ BANDS = (
     ("700-900 MHz", 700e6, 900e6),
 )
 
+# Chart colors: categorical slots 1 to 4 (one per band, in BANDS order), then
+# ink, axis and grid grays, as in scripts/plot_nov19.py.
+COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600")
+INK, SECONDARY_INK = "#191919", "#666666"
+GRID, AXIS = "#e7e7e7", "#c2c2c2"
+
 
 def band_means_db(sweep: SweepResult) -> list[float]:
     """Mean |S21| in dB in each of BANDS (NaN where a band has no points)."""
@@ -41,10 +51,74 @@ def band_means_db(sweep: SweepResult) -> list[float]:
     return means
 
 
+def plot_trend(
+    minutes: Sequence[float], means: Sequence[Sequence[float]], title: str, path: Path
+):
+    """Draw each band's mean |S21| against time and save the chart as a PNG.
+
+    Args:
+        minutes: Minutes since the first check, one per check.
+        means: band_means_db() of each check, in the same order.
+        title: The chart's title.
+        path: Where to write the PNG; its folder is created if needed.
+
+    Returns:
+        The matplotlib Figure, so tests can read what was drawn.
+    """
+    from matplotlib.figure import Figure  # draws to a file, no window
+
+    fig = Figure(figsize=(8, 4.5), dpi=150)
+    ax = fig.subplots()
+    ax.axhline(0, color=AXIS, lw=0.8, zorder=1)
+    ends = []  # (last value, band) for the labels at the right
+    for (band, _, _), color, values in zip(BANDS, COLORS, np.transpose(means)):
+        if np.all(np.isnan(values)):
+            continue
+        ax.plot(
+            minutes, values, color=color, lw=1.5, marker="o", ms=4, label=band, zorder=3
+        )
+        ends.append((values[-1], band))
+    # Room at the right for the labels.
+    span = (max(minutes) - min(minutes)) or 1.0
+    ax.set_xlim(min(minutes) - 0.03 * span, max(minutes) + 0.17 * span)
+    # Label each line at its last point, nudged apart so close lines stay readable.
+    low, high = ax.get_ylim()
+    gap = 0.05 * (high - low)
+    placed = []
+    for value, band in sorted(ends):
+        y = max(value, placed[-1] + gap) if placed else value
+        placed.append(y)
+        ax.annotate(
+            band,
+            xy=(minutes[-1], y),
+            xytext=(8, 0),
+            textcoords="offset points",
+            va="center",
+            fontsize=8.5,
+            color=INK,
+        )
+    ax.set_title(title, loc="left", fontsize=11, color=INK)
+    ax.set_xlabel("Minutes since the first check", fontsize=9.5, color=SECONDARY_INK)
+    ax.set_ylabel("Mean |S21| (dB), 0 is right", fontsize=9.5, color=SECONDARY_INK)
+    ax.grid(axis="y", color=GRID, lw=0.6, zorder=0)
+    ax.tick_params(colors=SECONDARY_INK, labelsize=8.5, length=0)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(AXIS)
+    ax.legend(loc="best", frameon=False, fontsize=8.5, labelcolor=INK)
+    fig.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, facecolor="white")
+    return fig
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Show saved thru checks over time.")
     parser.add_argument("folder", help="folder of saved sweeps, e.g. data/2026-12-28")
     parser.add_argument("pattern", help='the thru checks, e.g. "warmup_*.csv"')
+    parser.add_argument(
+        "--plot", type=Path, metavar="PNG", help="also draw the bands over time here"
+    )
     args = parser.parse_args(argv)
 
     files = sorted(Path(args.folder).glob(args.pattern))
@@ -94,22 +168,31 @@ def main(argv: Sequence[str] | None = None) -> None:
         until = f"{last_time:%H:%M:%S}"
     else:
         until = f"{last_time:%Y-%m-%d %H:%M:%S}"
+    span = f"{first_time:%Y-%m-%d %H:%M:%S} to {until}"
     print(
         f"Calibration {checks[0][3]['cal_fingerprint']}: {len(checks)} thru "
-        f"checks, {first_time:%Y-%m-%d %H:%M:%S} to {until}; mean |S21| in dB, "
-        "0 is right"
+        f"check{'s' if len(checks) > 1 else ''}, {span}; mean |S21| in dB, 0 is right"
     )
     columns = [label for label, _, _ in BANDS]
     print(
         "time      minutes  IF bandwidth  result  "
         + "  ".join(f"{column:>11}" for column in columns)
     )
+    all_minutes, all_means = [], []
     for time, _, sweep, metadata in checks:
         minutes = (time - first_time).total_seconds() / 60
         bandwidth = f"{metadata.get('if_bandwidth_hz', '?')} Hz"
         result = metadata.get("result", "-")
-        means = "  ".join(f"{mean:>+11.3f}" for mean in band_means_db(sweep))
-        print(f"{time:%H:%M:%S}  {minutes:7.1f}  {bandwidth:>12}  {result:<6}  {means}")
+        means = band_means_db(sweep)
+        shown = "  ".join(f"{mean:>+11.3f}" for mean in means)
+        print(f"{time:%H:%M:%S}  {minutes:7.1f}  {bandwidth:>12}  {result:<6}  {shown}")
+        all_minutes.append(minutes)
+        all_means.append(means)
+
+    if args.plot is not None:
+        title = f"Thru checks on calibration {checks[0][3]['cal_fingerprint']}, {span}"
+        plot_trend(all_minutes, all_means, title, args.plot)
+        print(f"Saved the plot to {args.plot}")
 
 
 if __name__ == "__main__":

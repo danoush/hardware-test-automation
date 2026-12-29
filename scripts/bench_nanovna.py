@@ -121,12 +121,16 @@ def vetting_advice(
     slot: int, fingerprint: str, cal_check: str, part: str, passed: bool
 ) -> str:
     """What to do after the verification part was measured on a new, changed
-    or unverified calibration: record it if the part passed, recalibrate if
-    not."""
+    or unverified calibration: record it if the part passed. If it failed,
+    the setup comes first: a standard or pad left in the path fails it too
+    (the 10 dB pad on Dec 23, the LOAD on Dec 28), and recalibrating wouldn't
+    fix that."""
     if not passed:
         return (
-            f"The {part} failed on slot {slot}'s {cal_check} calibration: "
-            "recalibrate the slot, then check it again."
+            f"The {part} failed on slot {slot}'s {cal_check} calibration. Check "
+            f"that the {part} alone is connected, with no standard or pad left in "
+            "the path, and run the check again; if it still fails, recalibrate "
+            "the slot, then check it again."
         )
     replacing = f", in place of slot {slot}'s entry" if cal_check != "new" else ""
     return (
