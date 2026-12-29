@@ -21,6 +21,11 @@ note = "factory calibration, loads at power-on"
 # from 50 kHz to 676 MHz (and -0.43 dB at 900 MHz).
 verified = false
 
+[nanovna.slots.1]
+fingerprint = "3e90090552e7"
+note = "SOLT at the cable ends, 50 kHz to 900 MHz, Dec 28, warm (2mA / P2 low power, 30 Hz)"
+# Vetted by data/2026-12-28/thru_check_141300 (PASS, within 0.007 dB to 676 MHz).
+
 [nanovna.slots.2]
 fingerprint = "0ae4dddd085c"
 note = "SOLT at the cable ends, 50 kHz to 900 MHz, Nov 19"
