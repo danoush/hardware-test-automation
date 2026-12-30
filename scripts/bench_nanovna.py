@@ -4,8 +4,8 @@ Usage: python scripts/bench_nanovna.py <label> <slot> [part] [--port COM6]
 
 The part, if given, can be an attenuator (e.g. thru) or a filter (e.g.
 vlf120) from config/limits.toml. Each sweep's file records how it was made:
-the slot, the calibration's fingerprint and settings, the code version and,
-with a part, the limits it was graded against. The sweep is saved even if
+the slot, the calibration's fingerprint and settings, the battery voltage, the
+code version and, with a part, the limits it was graded against. The sweep is saved even if
 grading fails.
 
 The recalled slot must hold the calibration config/calibrations.toml expects
@@ -255,6 +255,10 @@ def main(
                     f"Slot {slot}'s calibration is {cal_check}: measuring the "
                     f"{part} to vet it"
                 )
+            # The supply, so runs can be compared by it: on Dec 28 only the
+            # charge LED said whether the battery was charging.
+            battery_mv = vna.battery_mv()
+            print(f"Battery: {battery_mv} mV")
 
             # A narrow IF bandwidth makes the sweep slow, so it gets a timeout
             # to match; every other command keeps the usual one.
@@ -280,6 +284,7 @@ def main(
                 "code_version": code_version(REPO_ROOT),
                 **calibration.metadata(),
                 "sweep_seconds": f"{end - start:.2f}",
+                "battery_mv": str(battery_mv),
                 "cal_check": cal_check,
             }
             output_path = (

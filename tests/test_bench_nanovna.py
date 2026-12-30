@@ -2,9 +2,9 @@
 
 The NanoVNA's replies come from our unit (tests/fixtures/nanovna_calibration_
 slot2.txt and _slot0.txt, captured Dec 15; nanovna_shell.txt for "info",
-captured Dec 14). The sweep rows are SIMULATED,
-built here: a thru at a chosen S21, because these tests check the script's
-steps (refusals, grading, saving), not the analyzer's numbers.
+captured Dec 14; "vbat"'s "4159 mV", read Dec 29). The sweep rows are
+SIMULATED, built here: a thru at a chosen S21, because these tests check the
+script's steps (refusals, grading, saving), not the analyzer's numbers.
 
 Most tests run main() without --port on one fake NanoVNA, so the port search
 is stubbed out to answer COM3 (the fixture below). The tests under "the port"
@@ -74,6 +74,7 @@ def nanovna_replies(calibration, slot, scan_reply=None, **changes):
         INFO: INFO_REPLY,
         f"recall {slot}\r".encode(): f"recall {slot}\r\nch> ".encode(),
         b"version\r": b"version\r\n1.2.50\r\nch> ",
+        b"vbat\r": b"vbat\r\n4159 mV\r\nch> ",
         **calibration,
         SCAN: scan_reply or simulated_scan(),
         RESUME: b"resume\r\nch> ",
@@ -441,6 +442,30 @@ def test_the_duration_and_where_it_saved_come_last(tmp_path, capsys):
     assert lines[-4].startswith("Measurement took ")
     assert lines[-1] == "Closing COM3"
     assert lines[-6].startswith("PASS: ")
+
+
+def test_the_battery_voltage_is_read_before_the_sweep_and_recorded(tmp_path, capsys):
+    # 4161 mV, one of the Dec 29 reads, not the helper's usual 4159.
+    replies = nanovna_replies(SLOT2, 2, vbat=b"vbat\r\n4161 mV\r\nch> ")
+    fake = run(["thru_check", "2", "thru"], replies, tmp_path)
+    assert fake.written.index(b"vbat\r") < fake.written.index(SCAN)
+    assert "Battery: 4161 mV" in capsys.readouterr().out
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    assert load_sweep(sweep_file)[1]["battery_mv"] == "4161"
+
+
+def test_a_battery_reply_it_cant_read_stops_before_the_sweep(tmp_path):
+    # "-1 mV" is what the firmware prints when it has no reading.
+    fake = FakeSerial(nanovna_replies(SLOT2, 2, vbat=b"vbat\r\n-1 mV\r\nch> "))
+    with pytest.raises(ValueError, match="couldn't measure the battery"):
+        main(
+            ["thru_check", "2", "thru"],
+            open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+            repo_root=tmp_path,
+        )
+    assert SCAN not in fake.written  # never measured
+    assert fake.written[-1] == RESUME  # but the analyzer is left running
+    assert not list(tmp_path.rglob("*.csv"))
 
 
 # ---------- the slot must hold the calibration config/calibrations.toml expects ----------

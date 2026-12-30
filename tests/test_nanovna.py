@@ -33,6 +33,7 @@ from core.nanovna import (
     bandwidth_index,
     calibration_advice,
     missing_cal_flags,
+    parse_battery_mv,
     parse_scan,
     sweep_timeout_s,
 )
@@ -350,6 +351,60 @@ def test_set_if_bandwidth_sends_nothing_for_a_bandwidth_the_menu_doesnt_offer():
     with pytest.raises(ValueError, match="doesn't offer 300 Hz"):
         vna.set_if_bandwidth(300)
     assert fake.written == HANDSHAKE
+
+
+# ---------- the battery: "vbat" only reads ----------
+
+VBAT = b"vbat\r"
+
+
+def vbat_reply(text):
+    """The bytes for a "vbat" reply that _query returns as `text`. On Dec 29
+    our unit's four reads returned "4157 mV", "4159 mV", "4161 mV" and
+    "4159 mV" (USB connected); the echo, line ending and prompt around them are
+    the shell's, as in every other capture."""
+    return VBAT + b"\n" + text.encode("ascii") + b"\r\nch> "
+
+
+@pytest.mark.parametrize(
+    "text, millivolts", [("4157 mV", 4157), ("4159 mV", 4159), ("4161 mV", 4161)]
+)
+def test_battery_mv_reads_the_captured_replies(text, millivolts):
+    vna, fake = connected_vna({VBAT: vbat_reply(text)})
+    assert vna.battery_mv() == millivolts
+    assert fake.written == [*HANDSHAKE, VBAT]  # nothing but the read
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        # What the firmware prints when it has no reading (hugen79's source).
+        ("-1 mV", "'vbat' printed '-1 mV': the NanoVNA couldn't measure the battery"),
+        # Made up, each a reply the parser mustn't half-read:
+        ("4.159 V", "'vbat' printed '4.159 V'; expected 'N mV'"),
+        ("4159mV", "'vbat' printed '4159mV'; expected 'N mV'"),
+        ("4159 mV 4160 mV", "'vbat' printed '4159 mV 4160 mV'; expected 'N mV'"),
+        ("", "'vbat' printed ''; expected 'N mV'"),
+    ],
+)
+def test_battery_mv_refuses_replies_it_cant_read(text, message):
+    with pytest.raises(ValueError) as error:
+        parse_battery_mv(text)
+    assert str(error.value) == message
+
+
+def test_battery_mv_on_firmware_without_vbat_raises():
+    # Made up: a firmware without "vbat" would answer "vbat?", as ours answers
+    # "bogus?" (captured Dec 14).
+    vna, _ = connected_vna({VBAT: b"vbat\r\nvbat?\r\nch> "})
+    with pytest.raises(UnknownCommandError, match="'vbat'"):
+        vna.battery_mv()
+
+
+def test_battery_mv_requires_a_connection():
+    vna = NanoVNA("COM_TEST", serial_factory=lambda *args, **kwargs: FakeSerial({}))
+    with pytest.raises(ConnectionError):
+        vna.battery_mv()
 
 
 def late_sweep_vna(finishes=True):

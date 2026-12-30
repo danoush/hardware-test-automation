@@ -15,6 +15,12 @@ unit (NanoVNA-H, firmware 1.2.50, Nov 2026):
   point: "frequency_hz s11_real s11_imag s21_real s21_imag".
 - "version" prints the firmware version, e.g. "1.2.50".
 - At most 101 points per sweep ("info" reports "p:101").
+- "vbat" prints the battery voltage: four reads on Dec 29, USB connected,
+  printed "4157 mV", "4159 mV", "4161 mV" and "4159 mV". Per the NanoVNA-H
+  firmware source (hugen79's, adc_v3.c and main.c, read Dec 29; unverified on
+  1.2.50), it's measured at most every 5 s, includes a correction from the
+  config (set with "vbat_offset", 450 mV by default), and is -1 when there's
+  no reading.
 - The port is native USB CDC (Windows shows "USB Serial Device"), so the baud
   rate setting is ignored. 115200 is just a conventional value.
 
@@ -257,6 +263,23 @@ def _parse_bandwidth(text: str) -> tuple[int, int]:
     if match is None:
         raise ValueError(f"'bandwidth' printed {text!r}; expected 'bandwidth N (NHz)'")
     return int(match.group(1)), int(match.group(2))
+
+
+def parse_battery_mv(text: str) -> int:
+    """Return the millivolts in "vbat"'s reply: 4159 for "4159 mV".
+
+    Raises:
+        ValueError: for any other reply, "-1 mV" included: the firmware prints
+            -1 when it has no reading, and that isn't a voltage.
+    """
+    if text == "-1 mV":
+        raise ValueError(
+            "'vbat' printed '-1 mV': the NanoVNA couldn't measure the battery"
+        )
+    match = re.fullmatch(r"(\d+) mV", text)
+    if match is None:
+        raise ValueError(f"'vbat' printed {text!r}; expected 'N mV'")
+    return int(match.group(1))
 
 
 def bandwidth_index(if_bandwidth_hz: int) -> int:
@@ -525,6 +548,16 @@ class NanoVNA(VNA):
                 f"'bandwidth {index}' printed {reply!r}; expected "
                 f"'bandwidth {index} ({if_bandwidth_hz}Hz)'"
             )
+
+    def battery_mv(self) -> int:
+        """Return the battery voltage in millivolts ("vbat", which only reads).
+
+        Raises:
+            ValueError: if the reply isn't "N mV" (see parse_battery_mv()).
+            UnknownCommandError: on firmware without "vbat" (a ValueError too).
+            ConnectionError: if called before connect().
+        """
+        return parse_battery_mv(self._query("vbat"))
 
     def measure(
         self,
