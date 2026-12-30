@@ -104,7 +104,12 @@ The LED (red or blue) wasn't checked today.
   analyzer. With slot 1 calibrated warm, a thru check to 900 MHz at ±0.15 dB
   would have failed the cold check (−0.39 dB at 900 MHz) and passed the warm
   one (worst −0.016 dB) and the restart (worst −0.087 dB, at 819 MHz).
-  Proposed, not done.
+  Proposed, not done. Later Dec 29: ±0.15 dB leaves little room at 819 MHz,
+  which read −0.131 dB in slot 1's warm vetting check on Dec 28, 0.02 dB
+  inside it. About ±0.25 dB from 676 to 900 MHz would still fail a cold
+  start, but only in its first 3–4 minutes (the cold check's worst point,
+  −0.40 dB at 819 MHz, decays with a 6–8 minute time constant), so the
+  30-minute rule stays a procedure.
 - 819 MHz: leave it out of anything graded tightly, or allow ±0.15 dB there.
 
 ## Commands
