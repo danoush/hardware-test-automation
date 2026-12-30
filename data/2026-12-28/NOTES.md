@@ -238,16 +238,18 @@ Mean |S21| in dB, minutes from `restart_00` (`python scripts/thru_trend.py data/
   −40.4 dB at 50 kHz, −20.1 dB at its worst, at 621 MHz.
 - One point is off: 819 MHz reads −0.131 dB, while every other point from 702
   to 900 MHz reads −0.005 to +0.021. That point is rogue in every thru check:
-  across the 49 passing thru checks since Nov 19 it sits a median 0.046 dB off
+  across the 49 passing thru checks from Dec 15 to Dec 28 it sits a median 0.046 dB off
   its neighbors' mean, either way, against 0.006 dB for a typical point in that
   band, and narrowing the IF bandwidth doesn't help (0.051 dB at 1000 Hz, 0.038
   at 100 Hz, 0.050 at 30 Hz). So it's something at that frequency, not noise
   (a spur close to the IF would act like this; unverified). And slot 1 caught
   it while calibrating: its transmission term at 819 MHz is 0.070 dB below its
   neighbors' mean, against 0.005–0.013 dB in the other three calibrations, so
-  later thru checks on slot 1 should read about 0.07 dB high there on average.
-  By contrast 315 MHz, the noisy point on Nov 19 at 1000 Hz (0.040 dB), is
-  quiet at 100 and 30 Hz (0.002–0.004 dB).
+  later thru checks on slot 1 should read about 0.07 dB high there on average
+  (Dec 29: they didn't; see [the Dec 29 notes](../2026-12-29/NOTES.md)).
+  By contrast 315 MHz, the noisy point on Nov 19, sits 0.040 dB off its
+  neighbors at 1000 Hz in these checks and is quiet at 100 and 30 Hz
+  (0.002–0.004 dB).
 - Reading 0 right after calibrating is what any calibration does, warm or not:
   its own thru was measured minutes before. The test comes in a later session:
   warm, slot 1 should read near 0 from 702 to 900 MHz if the warm level repeats
