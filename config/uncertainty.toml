@@ -1,0 +1,119 @@
+# Evidence for the uncertainty budget (scripts/uncertainty_budget.py, Dec 30).
+#
+# Every number in the budget comes from the saved sweeps named here, so the
+# budget changes when the evidence does: list another warm thru check, a
+# torqued reconnection test or a new pair, and it's worked out again. Paths
+# are from the repo's root. The budget covers only measurements made under
+# [conditions].
+
+[conditions]
+power = 0          # the drive every sweep and calibration records: P2, the lowest
+if_bandwidth_hz = 30
+warm_minutes = 30  # the rule: on this long before calibrating or measuring
+connections = "by hand, no torque wrench"
+
+# The analyzer's warm-up: a thru check about 15 s after switching on and one
+# 35 minutes later, on one calibration. What's left after warm_minutes is the
+# climb times exp(-warm_minutes / time_constant_minutes), using the time
+# constant of the slower of the two Dec 28 cold starts.
+[warm_up]
+cold = "data/2026-12-29/thru_check_cold_105720.csv"
+warm = "data/2026-12-29/thru_check_warm_113235.csv"
+time_constant_minutes = 8.4
+
+# One pad reconnected by hand between runs: Dec 27, runs 2 to 5 (run 1 was
+# still warming up). Their spread, less that pad's own noise, is the
+# reconnection term, used for every pad.
+[reconnection]
+part = "pad_10db"
+files = [
+    "data/2026-12-27/pad_10db_30hz_run2_070134.csv",
+    "data/2026-12-27/pad_10db_30hz_run3_070338.csv",
+    "data/2026-12-27/pad_10db_30hz_run4_070509.csv",
+    "data/2026-12-27/pad_10db_30hz_run5_070822.csv",
+]
+
+# Each station: a calibration and its warm session-start thru checks, one per
+# session. A thru should read 0 dB, so their readings give the zero term, and
+# their S11 is port 2's reflection.
+[stations.slot1]
+calibration = "data/calibrations/nanovna_3e90090552e7.csv"
+warm_thru_checks = [
+    "data/2026-12-28/thru_check_141300.csv",       # minutes after calibrating
+    "data/2026-12-29/thru_check_warm_113235.csv",
+]
+
+[stations.slot4]
+calibration = "data/calibrations/nanovna_bb6f9564d9b1.csv"
+warm_thru_checks = [
+    "data/2026-12-26/thru_timeout_test_094753.csv",
+    "data/2026-12-27/thru_check_after_071031.csv",
+]
+
+# Each pad: two sweeps back to back without reconnecting (Dec 26, 30 Hz),
+# which give its noise and the S21 the port-2 bounce is worked out from, and
+# sweeps whose S11 bounds its own match (the worst |S11| in each band; S22,
+# never measured, is taken to be the same). The reflection sweeps are Nov 19's
+# with port 2 padded by the 10 dB pad, so port 2's reflection barely reaches
+# them; the 10 dB pad was that padding, so its own are unpadded, where port 2
+# reaches its S11 at under -40 dB.
+[parts.pad_1db]
+pair = [
+    "data/2026-12-26/pad_1db_30hz_run1_195515.csv",
+    "data/2026-12-26/pad_1db_30hz_run2_195848.csv",
+]
+reconnected = true  # reconnected between its runs, so its noise term holds a reconnection too
+reflection = [
+    "data/2026-11-19/pad_1db_padded_10db_run1_164540.csv",
+    "data/2026-11-19/pad_1db_padded_10db_run2_164908.csv",
+]
+
+[parts.pad_2db]
+pair = [
+    "data/2026-12-26/pad_2db_30hz_run1_200529.csv",
+    "data/2026-12-26/pad_2db_30hz_run2_200558.csv",
+]
+reflection = [
+    "data/2026-11-19/pad_2db_padded_10db_run1_165438.csv",
+    "data/2026-11-19/pad_2db_padded_10db_run2_165629.csv",
+]
+
+[parts.pad_3db]
+pair = [
+    "data/2026-12-26/pad_3db_30hz_run1_205750.csv",
+    "data/2026-12-26/pad_3db_30hz_run2_205824.csv",
+]
+reflection = [
+    "data/2026-11-19/pad_3db_padded_10db_run1_170211.csv",
+    "data/2026-11-19/pad_3db_padded_10db_run2_171229.csv",
+]
+
+[parts.pad_6db]
+pair = [
+    "data/2026-12-26/pad_6db_30hz_run1_210037.csv",
+    "data/2026-12-26/pad_6db_30hz_run2_210237.csv",
+]
+reflection = [
+    "data/2026-11-19/pad_6db_padded_10db_run1_171613.csv",
+    "data/2026-11-19/pad_6db_padded_10db_run2_171755.csv",
+]
+
+[parts.pad_10db]
+pair = [
+    "data/2026-12-26/pad_10db_30hz_run1_210602.csv",
+    "data/2026-12-26/pad_10db_30hz_run2_210639.csv",
+]
+reflection = [
+    "data/2026-11-19/pad_10db_run1_123705.csv",
+    "data/2026-11-19/pad_10db_run2_124114.csv",
+]
+
+[parts.pad_20db]
+pair = [
+    "data/2026-12-26/pad_20db_30hz_run1_210944.csv",
+    "data/2026-12-26/pad_20db_30hz_run2_212120.csv",
+]
+reflection = [
+    "data/2026-11-19/pad_20db_padded_10db_run1_172003.csv",
+    "data/2026-11-19/pad_20db_padded_10db_run2_172247.csv",
+]
