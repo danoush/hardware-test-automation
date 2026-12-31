@@ -22,16 +22,16 @@ From 50 kHz to 676 MHz, the band the pads are graded in, against their
 
 | Pad | Corrected: U (k), worst point | TUR | Accept within | As graded today: bounce + U | TUR |
 |---|---|---|---|---|---|
-| 1 dB | 0.053 dB (3.31) at 144 MHz | 1.9:1 | ±0.047 dB | 0.213 dB at 567 MHz | 0.47:1 |
-| 2 dB | 0.058 dB (3.31) at 459 MHz | 1.7:1 | ±0.042 dB | 0.199 dB at 567 MHz | 0.5:1 |
-| 3 dB | 0.057 dB (3.31) at 333 MHz | 1.8:1 | ±0.043 dB | 0.195 dB at 558 MHz | 0.51:1 |
-| 6 dB | 0.058 dB (3.31) at 414 MHz | 1.7:1 | ±0.042 dB | 0.204 dB at 540 MHz | 0.49:1 |
-| 10 dB | 0.057 dB (3.31) at 414 MHz | 1.7:1 | ±0.043 dB | 0.220 dB at 657 MHz | 0.45:1 |
-| 20 dB | 0.052 dB (2.25) at 639 MHz | 1.9:1 | ±0.048 dB | 0.227 dB at 648 MHz | 0.44:1 |
+| 1 dB | 0.053 dB (3.31) at 279 MHz | 1.9:1 | ±0.047 dB | 0.214 dB at 567 MHz | 0.47:1 |
+| 2 dB | 0.057 dB (3.31) at 459 MHz | 1.7:1 | ±0.043 dB | 0.199 dB at 567 MHz | 0.5:1 |
+| 3 dB | 0.057 dB (3.31) at 531 MHz | 1.7:1 | ±0.043 dB | 0.195 dB at 549 MHz | 0.51:1 |
+| 6 dB | 0.058 dB (3.31) at 432 MHz | 1.7:1 | ±0.042 dB | 0.202 dB at 531 MHz | 0.49:1 |
+| 10 dB | 0.057 dB (3.31) at 432 MHz | 1.7:1 | ±0.043 dB | 0.220 dB at 657 MHz | 0.45:1 |
+| 20 dB | 0.054 dB (3.31) at 50 kHz | 1.9:1 | ±0.046 dB | 0.227 dB at 648 MHz | 0.44:1 |
 
 - **Corrected** means port 2's bounce taken out offline: the correction
   `scripts/mismatch_check.py` makes. Its expanded uncertainty, U, is
-  0.052–0.058 dB. That's a test uncertainty ratio (TUR) of 1.7–1.9:1: below
+  0.053–0.058 dB. That's a test uncertainty ratio (TUR) of 1.7–1.9:1: below
   the usual 4:1, but enough to accept a pad within about ±0.04 dB of nominal
   with confidence.
 - **As graded today** means the raw reading `bench_nanovna.py` grades. It still
@@ -43,12 +43,18 @@ So the "about 1:1" this project has quoted since Nov 19, from eyeballing error
 ranges, comes out as 0.5:1 for the raw reading and 1.8:1 once the bounce is
 corrected.
 
-Above 676 MHz, which isn't graded, one point dominates: 819 MHz. One of slot
-1's two warm thru checks read −0.131 dB there, and with only two checks, k is
-4.53, so U is 0.43–0.46 dB at that point. Without that check, the 10 dB pad's
-worst point above 676 MHz is 711 MHz, with U 0.076 dB. That's the 819 MHz point
-already known to jump up to ±0.13 dB from sweep to sweep
-([Dec 29](../data/2026-12-29/NOTES.md)).
+Above 676 MHz, which isn't graded, one point dominates: 819 MHz, where U is
+0.25–0.32 dB. On slot 1 that point reads about 0.07 dB low on average, a jump
+frozen into its thru term when it was calibrated, and scatters by about
+±0.1 dB from sweep to sweep on any slot
+([Dec 30](../data/2026-12-30/NOTES.md)). Slot 1's two warm checks read −0.008
+and −0.090 dB there, and with two checks k is 4.53 (3.31 for the 20 dB pad).
+
+The evidence changed once: on Dec 30, slot 1's check made minutes after
+calibrating (Dec 28 14:13) was swapped for that night's session-start check.
+Any calibration reads its own thru near 0 right after it's made, so that check
+said nothing about a later session. Below 676 MHz the swap moved U by at most
+0.002 dB.
 
 ## The measurement model
 
@@ -68,16 +74,16 @@ reflection: the mean S11 of the station's warm thru checks.
 
 ## The terms
 
-At the 10 dB pad's worst corrected point (414 MHz) and worst raw point
+At the 10 dB pad's worst corrected point (432 MHz) and worst raw point
 (657 MHz):
 
 | Term | Type | Distribution | u (dB) | Degrees of freedom | Evidence |
 |---|---|---|---|---|---|
 | Noise | A | normal | 0.0039 | 42 | The pad swept twice without reconnecting (Dec 26, 30 Hz): sqrt(mean(d²)/2) over the band's points |
 | Reconnection | A | normal | 0.0162 | 3 | The 10 dB pad reconnected by hand between four runs (Dec 27, runs 2–5): each point's sample standard deviation, pooled, less the pad's noise |
-| Zero | A | normal | 0.0041 at 414, 0.0047 at 657 | 2 | Slot 1's warm thru checks (Dec 28 and 29): a thru should read 0 dB, so the root mean square of their readings about 0 |
+| Zero | A | normal | 0.0037 at 432, 0.0047 at 657 | 2 | Slot 1's warm session-start thru checks (Dec 29 and 30): a thru should read 0 dB, so the root mean square of their readings about 0 |
 | Warm-up left after 30 minutes | B | rectangular | 0.0005, 0.0014 | ∞ | The cold-to-warm climb (Dec 29) times exp(−30 / 8.4 min), the slower Dec 28 time constant |
-| Port 2 × pad S22 | B | U-shaped | 0.0027, 0.0062 | ∞ | \|EL\| times the pad's worst \|S11\|, taken for S22 too |
+| Port 2 × pad S22 | B | U-shaped | 0.0032, 0.0062 | ∞ | \|EL\| times the pad's worst \|S11\|, taken for S22 too |
 | Source match × pad S11 (raw only) | B | U-shaped | 0.0135 | ∞ | \|Es\| times the pad's worst \|S11\| |
 
 - **Combined:** u_c = 0.0173 dB (corrected) and 0.0228 dB (raw).
@@ -157,7 +163,7 @@ own budget (`slot4 --grade`), on the corrected readings:
   4's warm thru checks read +0.091 and +0.068 dB there, because it was
   calibrated partway into the warm-up, which makes its zero term 0.08 dB and U
   0.37 dB at that point. Slot 1, calibrated warm, reads its warm thru checks
-  within 0.01 dB below 676 MHz.
+  within 0.01 dB from 300 to 676 MHz (0.014 dB at 144 MHz, a noisy point).
 
 That's the warm calibration's value, in budget terms: it shrinks the zero term
 there from 0.08 to under 0.01 dB.
@@ -177,7 +183,9 @@ there from 0.08 to under 0.01 dB.
 3. **One warm thru check per session** in `[stations.slot1]`. Each adds a
    degree of freedom to the zero term, which sets U above 676 MHz.
 4. **Above 676 MHz, 819 MHz:** the budget can't be good there while that point
-   jumps by up to ±0.13 dB from sweep to sweep.
+   scatters by about ±0.1 dB from sweep to sweep. Slot 1's frozen 0.07 dB
+   there could be taken out by giving that point the mean of its neighbors'
+   thru terms, which assumes the true term is smooth; not done.
 
 ## Considered and not budgeted
 
