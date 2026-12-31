@@ -244,9 +244,10 @@ Mean |S21| in dB, minutes from `restart_00` (`python scripts/thru_trend.py data/
   at 100 Hz, 0.050 at 30 Hz). So it's something at that frequency, not noise
   (a spur close to the IF would act like this; unverified). And slot 1 caught
   it while calibrating: its transmission term at 819 MHz is 0.070 dB below its
-  neighbors' mean, against 0.005–0.013 dB in the other three calibrations, so
-  later thru checks on slot 1 should read about 0.07 dB high there on average
-  (Dec 29: they didn't; see [the Dec 29 notes](../2026-12-29/NOTES.md)).
+  neighbors' mean, against 0.005–0.013 dB in the other three calibrations. The
+  firmware stores that term inverted, so later thru checks on slot 1 should
+  read about 0.07 dB low there on average (corrected Dec 30: this said "high";
+  they do read about 0.07 dB low, see [the Dec 30 notes](../2026-12-30/NOTES.md)).
   By contrast 315 MHz, the noisy point on Nov 19, sits 0.040 dB off its
   neighbors at 1000 Hz in these checks and is quiet at 100 and 30 Hz
   (0.002–0.004 dB).

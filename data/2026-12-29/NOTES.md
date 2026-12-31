@@ -48,19 +48,23 @@ Mean |S21| in dB (`python scripts/thru_trend.py data/2026-12-29 "*.csv"`):
   warm (−0.000), so the move didn't show; 50 kHz read 0.002 dB above the warm
   check (Dec 28's switch-ons: 0.003–0.008).
 
-## 819 MHz: the Dec 28 prediction failed
+## 819 MHz: the Dec 28 prediction had the wrong sign (corrected Dec 30)
 
 - The Dec 28 notes said slot 1's checks should read about 0.07 dB high at
   819 MHz, because its transmission term there is 0.070 dB below its
-  neighbors' mean. Its four checks so far read 819 MHz −0.133 (Dec 28 14:13),
-  −0.132 (cold), +0.004 (warm) and −0.030 dB (restart) off their neighbors'
-  mean: a mean of −0.073, not +0.07.
-- Across all 52 passing thru checks from Dec 15 to Dec 29 the mean offset there differs
-  by calibration and bandwidth (slot 4: +0.010 dB over 34 checks at 100 Hz,
-  +0.036 over 4 at 30 Hz; slot 2: −0.004 over 8 at 1000 Hz), and single
-  sweeps jump by up to ±0.13 dB. So "a jump frozen into slot 1's thru term"
-  isn't supported. What holds is that 819 MHz is good to only about ±0.15 dB
-  in any one sweep, on any slot.
+  neighbors' mean. The firmware stores that term inverted, as
+  1 / (thru − isolation), so a term 0.070 dB low means the thru read 0.070 dB
+  high while calibrating, and later checks read about 0.07 dB low. Its four
+  checks so far read 819 MHz −0.133 (Dec 28 14:13), −0.132 (cold), +0.004
+  (warm) and −0.030 dB (restart) off their neighbors' mean: a mean of −0.073.
+  These notes first called that a failed prediction; the prediction's sign was
+  wrong, not the explanation ([Dec 30](../2026-12-30/NOTES.md)).
+- Across all 52 passing thru checks from Dec 15 to Dec 29 the mean offset there
+  follows each calibration's term: slot 4's is +0.013 dB off and its checks
+  read +0.010 dB over 34 at 100 Hz (+0.036 over 4 at 30 Hz); slot 2's is
+  −0.005 and its checks read −0.004 over 8 at 1000 Hz. Single sweeps jump by
+  up to ±0.13 dB, so 819 MHz is good to only about ±0.15 dB in any one sweep,
+  on any slot.
 
 ## The synthesizer mode is ZEETK
 
@@ -87,7 +91,9 @@ Mean |S21| in dB (`python scripts/thru_trend.py data/2026-12-29 "*.csv"`):
   (none in the source; none in this unit's `help`), so the bench script can't
   record it. A calibration used in another mode would pass the flag and
   fingerprint checks; only the thru check could catch it, if the change is big
-  enough. Untested.
+  enough. Untested. (Tested Dec 30: the other two modes added up to 0.09 dB
+  below 676 MHz and still passed the thru check; see
+  [the Dec 30 notes](../2026-12-30/NOTES.md).)
 - GSG's claims, checked against the source: ZeeTK is the mixer's maker, not a
   clock-generator clone (the generator is the SJWCH5351); the menu swaps band
   tables, not "PLL reset/register-latch sequences" (any chip-specific code is
