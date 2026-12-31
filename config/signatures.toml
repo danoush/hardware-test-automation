@@ -1,0 +1,59 @@
+# Known causes of a thru check's change from a warm thru check on the same
+# calibration (scripts/thru_diagnose.py, Dec 31; method and evidence in
+# docs/thru_diagnosis.md). Each signature is a saved thru check minus the mean
+# of its reference checks, in dB at every point, worked out from the files
+# named here; amplitude 1 in a fit is exactly that change. Paths are from the
+# repo's root. All of it was measured at the lowest drive (power 0), so checks
+# at another drive are refused.
+
+# The MODE every reference check here was taken in (CONFIG > EXPERT SETTINGS >
+# MORE > MODE on the screen; nothing over USB reads it).
+reference_mode = "ZEETK"
+
+# 819 MHz jumps up to about 0.13 dB between sweeps on every calibration (Dec 28
+# and Dec 30 NOTES), so the fits leave it out.
+leave_out_hz = [819004500]
+
+[thresholds]
+# A warm-up amplitude above this calls the check cold. Warm checks against a
+# warm reference read -0.14 to +0.10 (Dec 29-30); cold checks 0.91 to 1.03,
+# 0.46 five minutes after switching on and 0.20 and 0.32 ten minutes after
+# (Dec 28).
+cold = 0.3
+# A MODE amplitude above this names that MODE. With no MODE change, consecutive
+# warm checks at 30 and 100 Hz (55 pairs, Dec 26-30) read -0.18 to +0.10
+# (Si5351) and -0.16 to +0.23 (MS5351); the Dec 30 MODE sweeps 0.85 to 0.99.
+mode = 0.5
+# No MODE verdict when its amplitude's standard error is above this: at
+# 1000 Hz IF bandwidth and the lowest drive it is 0.16 to 0.35.
+max_standard_error = 0.1
+# More than this left over after the fit (rms, dB) means something else
+# changed. Passing checks Dec 25-30 left at most 0.021 dB.
+left_over_db = 0.025
+
+[warm_up]
+measured = "a cold start: 15 s after switching on, minus 35 minutes later (Dec 29, slot 1, 30 Hz)"
+check = "data/2026-12-29/thru_check_cold_105720.csv"
+reference = ["data/2026-12-29/thru_check_warm_113235.csv"]
+
+[modes.Si5351]
+measured = "MODE Si5351 minus ZEETK, warm (Dec 30, slot 1, 30 Hz)"
+check = "data/2026-12-30/mode_si5351_232748.csv"
+reference = [
+    "data/2026-12-30/mode_zeetk_before_232518.csv",
+    "data/2026-12-30/mode_zeetk_after_232913.csv",
+]
+
+[modes.MS5351]
+measured = "MODE MS5351 minus ZEETK, warm (Dec 30, slot 1, 30 Hz)"
+check = "data/2026-12-30/mode_ms5351_232829.csv"
+reference = [
+    "data/2026-12-30/mode_zeetk_before_232518.csv",
+    "data/2026-12-30/mode_zeetk_after_232913.csv",
+]
+
+# A warm session-start thru check for each calibration, by fingerprint: what a
+# check is compared with when no --reference is given.
+[references]
+"3e90090552e7" = "data/2026-12-30/fan_before_0_221753.csv"  # slot 1, 92 minutes on
+"bb6f9564d9b1" = "data/2026-12-28/warmup_12_054920.csv"     # slot 4, 62 minutes on

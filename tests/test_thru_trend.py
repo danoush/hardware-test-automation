@@ -170,3 +170,96 @@ def test_plot_leaves_out_a_band_with_no_points(tmp_path):
     drawn = [line.get_label() for line in fig.axes[0].get_lines()]
     assert "50 kHz" not in drawn
     assert {"<300 MHz", "300-676 MHz", "700-900 MHz"} <= set(drawn)
+
+
+RECORDS = DATA / "calibrations"
+SLOT1_RECORD = RECORDS / "nanovna_3e90090552e7.csv"
+
+
+def test_recorrecting_puts_slot_4s_checks_on_slot_1s_terms(capsys):
+    # The Dec 28 warm restart on slot 4: as saved it recovers to +0.069 dB from
+    # 700 to 900 MHz; with slot 1's terms, to 0.
+    main([str(WARMUP), "restart_*.csv", "--recorrect", str(SLOT1_RECORD)])
+    assert capsys.readouterr().out.splitlines() == [
+        "Calibration 3e90090552e7 (re-corrected; measured on bb6f9564d9b1: 6): 6 thru"
+        " checks, 2026-12-28 11:42:11 to 11:52:50; mean |S21| in dB, 0 is right",
+        COLUMNS,
+        "11:42:11      0.0        100 Hz  PASS         +0.006       +0.005       -0.011       -0.045",
+        "11:43:19      1.1        100 Hz  PASS         +0.004       +0.003       -0.004       -0.018",
+        "11:44:26      2.2        100 Hz  PASS         +0.002       +0.001       -0.003       -0.010",
+        "11:45:34      3.4        100 Hz  PASS         +0.001       +0.001       -0.003       -0.003",
+        "11:47:42      5.5        100 Hz  PASS         +0.000       -0.000       -0.001       +0.003",
+        "11:52:50     10.7        100 Hz  PASS         -0.001       -0.000       -0.000       -0.000",
+    ]
+
+
+def test_recorrecting_with_the_checks_own_calibration_changes_no_number(capsys):
+    main([str(WARMUP), "restart_*.csv"])
+    plain = capsys.readouterr().out.splitlines()
+    main(
+        [
+            str(WARMUP),
+            "restart_*.csv",
+            "--recorrect",
+            str(RECORDS / "nanovna_bb6f9564d9b1.csv"),
+        ]
+    )
+    same = capsys.readouterr().out.splitlines()
+    assert same[0].startswith(
+        "Calibration bb6f9564d9b1 (re-corrected; measured on bb6f9564d9b1: 6): 6 thru"
+    )
+    assert same[1:] == plain[1:]
+
+
+def test_recorrected_checks_on_two_calibrations_share_a_trend(tmp_path, capsys):
+    shutil.copy(WARMUP / "restart_05_115250.csv", tmp_path)  # slot 4
+    shutil.copy(WARMUP / "thru_check_141300.csv", tmp_path)  # slot 1
+    main([str(tmp_path), "*.csv", "--recorrect", str(SLOT1_RECORD)])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == (
+        "Calibration 3e90090552e7 (re-corrected; measured on 3e90090552e7: 1,"
+        " bb6f9564d9b1: 1): 2 thru checks, 2026-12-28 11:52:50 to 14:13:00; mean"
+        " |S21| in dB, 0 is right"
+    )
+    assert lines[2:] == [
+        "11:52:50      0.0        100 Hz  PASS         -0.001       -0.000       -0.000       -0.000",
+        "14:13:00    140.2         30 Hz  PASS         -0.001       -0.002       +0.000       -0.001",
+    ]
+
+
+def test_recorrecting_refuses_a_check_whose_calibration_has_no_record(tmp_path):
+    folder = tmp_path / "records"
+    folder.mkdir()
+    shutil.copy(SLOT1_RECORD, folder)
+    record = folder / SLOT1_RECORD.name
+    with pytest.raises(SystemExit) as excinfo:
+        main([str(WARMUP), "restart_00_*.csv", "--recorrect", str(record)])
+    assert str(excinfo.value) == (
+        f"restart_00_114211.csv was measured on calibration bb6f9564d9b1, and {folder}"
+        " has no record of it"
+    )
+
+
+def test_recorrecting_refuses_another_drive():
+    record = RECORDS / "nanovna_0ae4dddd085c.csv"  # slot 2, at auto drive
+    with pytest.raises(SystemExit) as excinfo:
+        main([str(WARMUP), "restart_00_*.csv", "--recorrect", str(record)])
+    assert str(excinfo.value) == (
+        "restart_00_114211.csv was measured at power 0 and calibration 0ae4dddd085c"
+        " was made at power auto: the error terms depend on the drive"
+    )
+
+
+def test_recorrecting_refuses_an_edited_record(tmp_path):
+    # A copy of slot 1's record with one digit of the last line changed.
+    text = SLOT1_RECORD.read_text(encoding="utf-8").splitlines()
+    last = text[-1]
+    text[-1] = last[:-1] + ("1" if last[-1] != "1" else "2")
+    record = tmp_path / SLOT1_RECORD.name
+    record.write_text("\n".join(text) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as excinfo:
+        main([str(WARMUP), "restart_00_*.csv", "--recorrect", str(record)])
+    assert str(excinfo.value) == (
+        f"Can't use {record} as a calibration record: nanovna_3e90090552e7.csv: its"
+        " numbers don't give its fingerprint 3e90090552e7, so the file was changed"
+    )

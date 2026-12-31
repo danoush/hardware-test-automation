@@ -1,4 +1,4 @@
-"""Usage: python scripts/thru_trend.py <folder> <pattern> [--plot <png>]
+"""Usage: python scripts/thru_trend.py <folder> <pattern> [--plot <png>] [--recorrect <record>]
 
 Shows how saved thru checks move over time, with no hardware: one row per
 file, in the order they were measured, with the mean |S21| in four bands, in
@@ -13,6 +13,14 @@ would also take the morning's checks numbered 10 and 11.
 It only reads graded thru checks that record a calibration fingerprint, and it
 refuses checks on different calibrations (a calibration change would look like
 drift) or swept at different frequencies.
+
+`--recorrect` first corrects every check again with one calibration's error
+terms (analytics/recorrect.py), undoing its own with that calibration's record
+in the same folder, so checks on different calibrations can share one trend
+and a calibration's own offset drops out. Checks at another drive than the
+record's are refused: the terms depend on the drive.
+
+    python scripts/thru_trend.py data/2026-12-28 "restart_*.csv" --recorrect data/calibrations/nanovna_3e90090552e7.csv
 """
 
 import argparse
@@ -22,6 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
+from analytics.recorrect import recorrected_s21
+from core.calibration import NanoVNACalibrationRecord, load_nanovna_calibration
 from core.sweep_file import load_sweep
 from core.vna import SweepResult
 
@@ -112,12 +122,75 @@ def plot_trend(
     return fig
 
 
+def _record(path: Path) -> NanoVNACalibrationRecord:
+    try:
+        return load_nanovna_calibration(path)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Can't use {path} as a calibration record: {error}") from None
+
+
+def recorrect(checks: list, record_path: Path) -> tuple[str, list]:
+    """Each check's S21 as the calibration in record_path would have corrected it.
+
+    Returns:
+        The record's fingerprint and the checks, in the same order, with their
+        S21 re-corrected (S11 is left as measured: only S21 is shown).
+
+    Raises:
+        SystemExit: if a record can't be read or checked against its
+            fingerprint, a check's own calibration has no record in that
+            folder, or a check was swept at other frequencies or another drive.
+    """
+    target = _record(record_path)
+    target_fingerprint = target.metadata["cal_fingerprint"]
+    records: dict[str, NanoVNACalibrationRecord] = {}
+    recorrected = []
+    for time, name, sweep, metadata in checks:
+        fingerprint = metadata["cal_fingerprint"]
+        if fingerprint not in records:
+            own = record_path.parent / f"nanovna_{fingerprint}.csv"
+            if not own.is_file():
+                raise SystemExit(
+                    f"{name} was measured on calibration {fingerprint}, and "
+                    f"{record_path.parent} has no record of it"
+                )
+            records[fingerprint] = _record(own)
+        if not np.array_equal(sweep.frequency_hz, target.frequency_hz):
+            raise SystemExit(
+                f"{name} was swept at other frequencies than calibration "
+                f"{target_fingerprint} was made at"
+            )
+        power, target_power = metadata.get("power"), target.metadata.get("power")
+        if power != target_power:
+            raise SystemExit(
+                f"{name} was measured at power {power} and calibration "
+                f"{target_fingerprint} was made at power {target_power}: the error "
+                "terms depend on the drive"
+            )
+        s21 = recorrected_s21(sweep.s21, records[fingerprint], target)
+        recorrected.append(
+            (
+                time,
+                name,
+                SweepResult(frequency_hz=sweep.frequency_hz, s11=sweep.s11, s21=s21),
+                metadata,
+            )
+        )
+    return target_fingerprint, recorrected
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Show saved thru checks over time.")
     parser.add_argument("folder", help="folder of saved sweeps, e.g. data/2026-12-28")
     parser.add_argument("pattern", help='the thru checks, e.g. "warmup_*.csv"')
     parser.add_argument(
         "--plot", type=Path, metavar="PNG", help="also draw the bands over time here"
+    )
+    parser.add_argument(
+        "--recorrect",
+        type=Path,
+        metavar="RECORD",
+        help="correct every check with this calibration record's terms first",
     )
     args = parser.parse_args(argv)
 
@@ -147,7 +220,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     for _, _, _, metadata in checks:
         fingerprint = metadata["cal_fingerprint"]
         counts[fingerprint] = counts.get(fingerprint, 0) + 1
-    if len(counts) > 1:
+    calibration = f"Calibration {checks[0][3]['cal_fingerprint']}"
+    if args.recorrect is not None:
+        target, checks = recorrect(checks, args.recorrect)
+        measured_on = ", ".join(
+            f"{fingerprint}: {count}" for fingerprint, count in sorted(counts.items())
+        )
+        calibration = f"Calibration {target} (re-corrected; measured on {measured_on})"
+    elif len(counts) > 1:
         listed = ", ".join(
             f"{fingerprint}: {count} file{'s' if count > 1 else ''}"
             for fingerprint, count in sorted(counts.items())
@@ -170,7 +250,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         until = f"{last_time:%Y-%m-%d %H:%M:%S}"
     span = f"{first_time:%Y-%m-%d %H:%M:%S} to {until}"
     print(
-        f"Calibration {checks[0][3]['cal_fingerprint']}: {len(checks)} thru "
+        f"{calibration}: {len(checks)} thru "
         f"check{'s' if len(checks) > 1 else ''}, {span}; mean |S21| in dB, 0 is right"
     )
     columns = [label for label, _, _ in BANDS]
@@ -190,7 +270,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         all_means.append(means)
 
     if args.plot is not None:
-        title = f"Thru checks on calibration {checks[0][3]['cal_fingerprint']}, {span}"
+        title = f"Thru checks: {calibration[0].lower()}{calibration[1:]}, {span}"
         plot_trend(all_minutes, all_means, title, args.plot)
         print(f"Saved the plot to {args.plot}")
 
