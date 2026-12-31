@@ -22,7 +22,8 @@ leave_out_hz = [819004500]
 cold = 0.3
 # A MODE amplitude above this names that MODE. With no MODE change, consecutive
 # warm checks at 30 and 100 Hz (55 pairs, Dec 26-30) read -0.18 to +0.10
-# (Si5351) and -0.16 to +0.23 (MS5351); the Dec 30 MODE sweeps 0.85 to 0.99.
+# (Si5351) and -0.16 to +0.23 (MS5351); the Dec 30 MODE sweeps 0.85 to 0.99,
+# and on a second night (Dec 31) 0.77 (Si5351) and 0.85 (MS5351).
 mode = 0.5
 # No MODE verdict when its amplitude's standard error is above this: at
 # 1000 Hz IF bandwidth and the lowest drive it is 0.16 to 0.35.

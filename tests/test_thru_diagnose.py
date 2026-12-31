@@ -286,3 +286,27 @@ def test_a_missing_config_is_named(capsys, tmp_path):
     with pytest.raises(SystemExit) as excinfo:
         run(capsys, missing, DATA / "2026-12-30" / "mode_si5351_232748.csv")
     assert str(excinfo.value) == f"There's no config at {missing}"
+
+
+@pytest.mark.parametrize(
+    "check, finding",
+    [
+        (
+            "mode2_si5351_024639.csv",
+            "Looks like synthesizer MODE Si5351: amplitude 0.77,",
+        ),
+        (
+            "mode2_ms5351_024724.csv",
+            "Looks like synthesizer MODE MS5351: amplitude 0.85,",
+        ),
+        (
+            "mode2_zeetk_after_025104.csv",
+            "No known cause: after a flat offset of -0.0027 dB,",
+        ),
+    ],
+)
+def test_the_mode_signatures_name_the_modes_on_another_night(
+    capsys, config, check, finding
+):
+    # Dec 31, the held-out test: the Dec 30 signatures and reference, a new run.
+    assert run(capsys, config, DATA / "2026-12-31" / check)[-1].startswith(finding)

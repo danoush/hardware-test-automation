@@ -65,6 +65,9 @@ config lists for the calibration unless one is shown.
 | MODE Si5351 | `mode_si5351_232748` | `thru_check_warm_113235` | −0.04 | +0.96 ± 0.03 | −0.15 ± 0.07 | Si5351 |
 | MODE MS5351 | `mode_ms5351_232829` | `thru_check_warm_113235` | −0.04 | −0.04 ± 0.03 | +0.85 ± 0.07 | MS5351 |
 | Slot 4, 1000 Hz | `thru_check_231306` | `thru_check_230158` | −0.13 | −0.16 ± 0.16 | +0.22 ± 0.35 | Both MODEs too noisy to judge |
+| Second night: MODE Si5351 | `mode2_si5351_024639` | `fan_before_0_221753` | +0.08 | +0.77 ± 0.04 | −0.18 ± 0.08 | Si5351 |
+| Second night: MODE MS5351 | `mode2_ms5351_024724` | `fan_before_0_221753` | +0.10 | −0.05 ± 0.03 | +0.85 ± 0.06 | MS5351 |
+| Second night: back in ZEETK | `mode2_zeetk_after_025104` | `fan_before_0_221753` | +0.09 | −0.03 ± 0.03 | −0.04 ± 0.06 | Nothing known |
 
 Across the 62 pairs of consecutive passing checks on one calibration at the
 lowest drive, Dec 25 to 30, with no MODE change, the Si5351 amplitude ran from
@@ -75,13 +78,15 @@ of them, at −0.16 to +0.23).
 
 ## What it can't say yet
 
-- **The MODE detection is tested only on the evening it was measured.** Its
-  true positives are the same four sweeps the signatures came from, compared
-  with other references. The test that counts is a second MODE run on another
-  day (warm, slot 1, 30 Hz: a thru check in ZEETK, Si5351, MS5351 and ZEETK
-  again), diagnosed with these signatures. The warm-up detection has had that
-  test: its signature is from Dec 29, and it names the Dec 27, 28 and 30 cold
-  checks.
+- **The MODE detection has been tested on one other night.** On Dec 31, with
+  the Dec 30 signatures and reference, it named Si5351 (0.77 ± 0.04) and
+  MS5351 (0.85 ± 0.06) and found nothing in either ZEETK check
+  ([Dec 31 notes](../data/2026-12-31/NOTES.md)). Si5351 came in under 1
+  because its signature leans on one point, 585 MHz, whose size varied between
+  the nights (+0.094 and +0.062 dB); left out, the two nights' changes agree at
+  1.06. A signature averaged over both nights would be steadier. The warm-up
+  detection has had the same kind of test: its signature is from Dec 29, and it
+  names the Dec 27, 28 and 30 cold checks.
 - **Short restarts aren't named.** A minute off read 0.14 to 0.23 of a cold
   start, below the 0.3 threshold. It catches the first 5 to 10 minutes after
   power-on (0.46 at 5 minutes, 0.20 and 0.32 at 10), so the 30-minute rule
@@ -104,7 +109,7 @@ python scripts/thru_diagnose.py data/2026-12-28/warmup_00_044748.csv
 python scripts/thru_diagnose.py data/2026-12-25/thru_check_231306.csv --reference data/2026-12-25/thru_check_230158.csv
 ```
 
-Next: the second MODE run; then the bench script runs the diagnosis after each
-session-start thru check on a calibration with a listed reference, as a note
-under the grade, and adding a signature (another cause, measured the same way)
-is a config change.
+Next: the bench script runs the diagnosis after each session-start thru check
+on a calibration with a listed reference, as a note under the grade; the
+Si5351 signature averaged over both nights; and adding a signature (another
+cause, measured the same way) is a config change.

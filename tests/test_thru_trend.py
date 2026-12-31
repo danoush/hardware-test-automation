@@ -263,3 +263,14 @@ def test_recorrecting_refuses_an_edited_record(tmp_path):
         f"Can't use {record} as a calibration record: nanovna_3e90090552e7.csv: its"
         " numbers don't give its fingerprint 3e90090552e7, so the file was changed"
     )
+
+
+def test_recorrected_checks_minutes_apart_on_the_bench_agree(capsys):
+    # Dec 31: slot 4, then slot 1 7.6 minutes later, both on slot 1's terms.
+    main(
+        [str(DATA / "2026-12-31"), "recorrect_*.csv", "--recorrect", str(SLOT1_RECORD)]
+    )
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "02:55:07      0.0         30 Hz  PASS         -0.008       -0.003       -0.008       -0.003",
+        "03:02:41      7.6         30 Hz  PASS         -0.009       -0.003       -0.010       +0.002",
+    ]
