@@ -36,9 +36,9 @@ files = [
 # Each station: a calibration and its warm session-start thru checks, one per
 # session. A thru should read 0 dB, so their readings give the zero term, and
 # their S11 is port 2's reflection. Not the check made minutes after
-# calibrating: any calibration reads its own thru near 0 then, so it says
-# nothing about how a later session reads (slot 1's, Dec 28 14:13, was taken
-# out on Dec 30).
+# calibrating: a calibration usually reads its own thru near 0 then, so it
+# says little about how a later session reads (slot 1's, Dec 28 14:13, was
+# taken out on Dec 30).
 [stations.slot1]
 calibration = "data/calibrations/nanovna_3e90090552e7.csv"
 warm_thru_checks = [

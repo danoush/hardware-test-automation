@@ -113,11 +113,20 @@ with the fan off, ten with it on, ten after), and 23:25–23:29 the MODE test
 At 23:25, the first MODE check (still ZEETK), 702–900 MHz read +0.001 dB:
 0.021 lower than at 22:44, again with the warm-up's shape (r = +0.97 above 300
 MHz; 10% of a cold start). From 300 to 676 MHz it moved 0.0015 dB, below 300
-MHz 0.0004. Nothing recorded explains it: whether the fan was still running,
-the room had cooled or the analyzer had been off between 22:45 and 23:25
-wasn't noted.
+MHz 0.0004. The fan was off and the analyzer stayed on, unmoved, the whole
+time (it had been on since about 90 minutes before the fan test), but a window
+was open a crack, so the room may have cooled (Dec 31; no temperature was
+measured). The size fits that: 0.021 dB is about a tenth of a cold start's
+0.25 dB and about 1.4 times the fan's 0.015 dB, in the same direction as both.
+If the warm-up is the case warming several degrees above the room (unmeasured),
+a tenth of it is a few tenths of a degree to a degree. A thermometer on the
+case and one in the room, logged with each check, would settle it.
 
 ## The synthesizer modes
+
+(Since Dec 31 these four checks are the MODE signatures of
+`scripts/thru_diagnose.py`, which names a wrong MODE from a thru check:
+[`docs/thru_diagnosis.md`](../../docs/thru_diagnosis.md).)
 
 - Four checks two minutes apart, MODE switched on the screen (CONFIG → EXPERT
   SETTINGS → MORE → MODE) between them, no SAVE CONFIG, left on ZEETK. The two
@@ -187,8 +196,10 @@ wasn't noted.
 
 `fan_before_0_221753` (92 minutes after the 20:45 cold check) is now slot 1's
 second warm check in `config/uncertainty.toml`, in place of Dec 28's check
-from 14:13, made minutes after calibrating: any calibration reads its own thru
-near 0 then, so it said nothing about a later session. From 50 kHz to 676 MHz
+from 14:13, made minutes after calibrating: a calibration usually reads its
+own thru near 0 then, so it said little about a later session (slot 4's Dec 25
+vetting check, at 1000 Hz, is an exception: +0.142 dB from 700 to 900 MHz,
+cause unknown). From 50 kHz to 676 MHz
 U moved by at most 0.002 dB (0.053–0.058 dB corrected, TUR 1.7–1.9:1); at 819
 MHz it fell from 0.43–0.46 to 0.25–0.32 dB.
 

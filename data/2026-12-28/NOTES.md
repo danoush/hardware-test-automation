@@ -251,8 +251,10 @@ Mean |S21| in dB, minutes from `restart_00` (`python scripts/thru_trend.py data/
   By contrast 315 MHz, the noisy point on Nov 19, sits 0.040 dB off its
   neighbors at 1000 Hz in these checks and is quiet at 100 and 30 Hz
   (0.002–0.004 dB).
-- Reading 0 right after calibrating is what any calibration does, warm or not:
-  its own thru was measured minutes before. The test comes in a later session:
+- Reading 0 right after calibrating is what a calibration usually does, warm or
+  not: its own thru was measured minutes before. (Corrected Dec 31: not every
+  one. Slot 4's vetting check on Dec 25, at 1000 Hz, read +0.142 dB from 700 to
+  900 MHz minutes after calibrating; cause unknown.) The test comes in a later session:
   warm, slot 1 should read near 0 from 702 to 900 MHz if the warm level repeats
   from day to day. Slot 4's warm checks have read +0.06 to +0.14 dB there on
   different days, so slot 1's warm readings across sessions measure that

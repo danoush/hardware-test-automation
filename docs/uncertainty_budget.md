@@ -52,9 +52,11 @@ and −0.090 dB there, and with two checks k is 4.53 (3.31 for the 20 dB pad).
 
 The evidence changed once: on Dec 30, slot 1's check made minutes after
 calibrating (Dec 28 14:13) was swapped for that night's session-start check.
-Any calibration reads its own thru near 0 right after it's made, so that check
-said nothing about a later session. Below 676 MHz the swap moved U by at most
-0.002 dB.
+A calibration usually reads its own thru near 0 right after it's made, so that
+check said little about a later session (slot 1's read within 0.002 dB in
+every band; not every one does: slot 4's, checked at 1000 Hz on Dec 25, read
++0.142 dB from 700 to 900 MHz, cause unknown). Below 676 MHz the swap moved U
+by at most 0.002 dB.
 
 ## The measurement model
 
