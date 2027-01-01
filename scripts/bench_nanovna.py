@@ -1,6 +1,7 @@
 """Run a NanoVNA sweep and save its raw data and measurement metadata.
 
 Usage: python scripts/bench_nanovna.py <label> <slot> [part] [--port COM6]
+           [--ifbw 30] [--probe COM4]
 
 The part, if given, can be an attenuator (e.g. thru) or a filter (e.g.
 vlf120) from config/limits.toml. Each sweep's file records how it was made:
@@ -21,13 +22,21 @@ find_port), so it doesn't matter which one Windows gave COM3. With --port, it
 uses that port, and the driver still refuses anything there that isn't a
 NanoVNA-H.
 
-main() takes the analyzer and the repo folder as arguments, so
+With --probe, the OWON multimeter on that port reads a PT100 probe taped to
+the analyzer: right before the sweep it takes three readings half a second
+apart, which must agree within 0.05 ohms (about 0.13 °C), and the file
+records them and their mean. The meter must be on resistance. The file keeps
+ohms, as measured; analysis turns them into °C (analytics/temperature.py).
+
+main() takes the analyzer, the meter and the repo folder as arguments, so
 tests/test_bench_nanovna.py can run it against replies captured from ours.
 """
 
 import argparse
 import dataclasses
+import re
 from collections.abc import Callable, Sequence
+from contextlib import closing, nullcontext
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
@@ -36,11 +45,13 @@ import numpy as np
 
 from analytics.grading import grade_part
 from analytics.limits import AttenuatorLimits, FilterLimits, load_limits, part_limits
+from analytics.temperature import pt100_celsius
 from core.calibration import (
     CalibrationConfig,
     load_calibration_config,
     save_calibration,
 )
+from core.multimeter import Multimeter, steady_resistance_ohm
 from core.nanovna import (
     MENU_IF_BANDWIDTHS,
     NanoVNA,
@@ -48,6 +59,7 @@ from core.nanovna import (
     missing_cal_flags,
     sweep_timeout_s,
 )
+from core.owon_xdm1041 import OwonXDM1041
 from core.provenance import code_version, config_fingerprint
 from core.serial_shell import find_port, shell_ports
 from core.sweep_file import save_sweep
@@ -55,6 +67,19 @@ from core.sweep_file import save_sweep
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The sweep, which must land on the calibration's own frequency points.
 START_HZ, STOP_HZ, POINTS = 50e3, 900e6, 101
+
+
+def probe_resource(text: str) -> str:
+    """The PyVISA name for the meter's port: "COM4" becomes "ASRL4::INSTR"
+    (what PyVISA calls our OWON's COM4); a name with "::" is kept as given."""
+    match = re.fullmatch(r"COM(\d+)", text, flags=re.IGNORECASE)
+    if match:
+        return f"ASRL{match[1]}::INSTR"
+    if "::" in text:
+        return text
+    raise argparse.ArgumentTypeError(
+        f"{text!r} isn't a port: give it as COM4 or ASRL4::INSTR"
+    )
 
 
 def limits_metadata(limits: AttenuatorLimits | FilterLimits) -> dict[str, str]:
@@ -147,9 +172,10 @@ def main(
     open_vna: Callable[[str], NanoVNA] = NanoVNA,
     repo_root: Path = REPO_ROOT,
     list_ports: Callable[[], list[str]] = shell_ports,
+    open_meter: Callable[[str], Multimeter] = OwonXDM1041,
 ) -> None:
-    """Run one sweep. Tests pass in a fake NanoVNA, a temporary folder and
-    the ports to search."""
+    """Run one sweep. Tests pass in a fake NanoVNA, a temporary folder, the
+    ports to search and a fake meter."""
     parser = argparse.ArgumentParser(description="Run NanoVNA bench sweep.")
     parser.add_argument("label", help="Test or measurement name (e.g., thru_check)")
     parser.add_argument(
@@ -182,6 +208,15 @@ def main(
         "(default: leave it as set). It stays set afterwards: recall doesn't "
         "change it.",
     )
+    parser.add_argument(
+        "--probe",
+        type=probe_resource,
+        default=None,
+        metavar="PORT",
+        help="The OWON multimeter's port, e.g. COM4, when it reads a PT100 probe "
+        "on the analyzer: the probe's resistance is read right before the sweep "
+        "and recorded. The meter must be on resistance.",
+    )
     args = parser.parse_args(argv)
     label = args.label
     slot = args.slot
@@ -201,8 +236,16 @@ def main(
         port = find_port(open_vna, list_ports(), "NanoVNA-H")
         print(f"Found the NanoVNA-H on {port}")
 
+    meter = None
+    if args.probe is not None:
+        # Connected before the analyzer is opened for the run, so a meter that
+        # isn't there stops it before the recall.
+        meter = open_meter(args.probe)
+        meter.connect()
+    probe_context = closing(meter) if meter is not None else nullcontext()
+
     wrap_up = []  # printed at the end, even after an error
-    with open_vna(port) as vna:
+    with probe_context, open_vna(port) as vna:
         try:
             recall_reply = vna._query(f"recall {slot}")
             if recall_reply:
@@ -259,6 +302,29 @@ def main(
             # charge LED said whether the battery was charging.
             battery_mv = vna.battery_mv()
             print(f"Battery: {battery_mv} mV")
+            probe_metadata = {}
+            if meter is not None:
+                # The case temperature, just before the sweep (seconds long, so
+                # the temperature can't move much during it).
+                probe_meter = meter.identify()
+                try:
+                    probe_readings = steady_resistance_ohm(meter)
+                    probe_ohm = sum(probe_readings) / len(probe_readings)
+                    probe_celsius = pt100_celsius(probe_ohm)
+                except ValueError as err:
+                    raise SystemExit(
+                        f"Not measuring, because of the probe: {err}"
+                    ) from None
+                print(
+                    f"Probe: {probe_ohm:.3f} ohms, {probe_celsius:.2f} °C with the "
+                    "leads' resistance included"
+                )
+                probe_metadata = {
+                    "probe_meter": probe_meter,
+                    "probe_resource": args.probe,
+                    "probe_ohm": f"{probe_ohm:.3f}",
+                    "probe_readings_ohm": " ".join(repr(r) for r in probe_readings),
+                }
 
             # A narrow IF bandwidth makes the sweep slow, so it gets a timeout
             # to match; every other command keeps the usual one.
@@ -285,6 +351,7 @@ def main(
                 **calibration.metadata(),
                 "sweep_seconds": f"{end - start:.2f}",
                 "battery_mv": str(battery_mv),
+                **probe_metadata,
                 "cal_check": cal_check,
             }
             output_path = (

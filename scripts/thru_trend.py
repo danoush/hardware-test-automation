@@ -14,6 +14,10 @@ It only reads graded thru checks that record a calibration fingerprint, and it
 refuses checks on different calibrations (a calibration change would look like
 drift) or swept at different frequencies.
 
+Checks made with bench_nanovna.py's --probe record a PT100's resistance; when
+any check does, a last column gives it in °C (IEC 60751, leads included), and
+"-" for checks without one.
+
 `--recorrect` first corrects every check again with one calibration's error
 terms (analytics/recorrect.py), undoing its own with that calibration's record
 in the same folder, so checks on different calibrations can share one trend
@@ -31,6 +35,7 @@ from pathlib import Path
 import numpy as np
 
 from analytics.recorrect import recorrected_s21
+from analytics.temperature import pt100_celsius
 from core.calibration import NanoVNACalibrationRecord, load_nanovna_calibration
 from core.sweep_file import load_sweep
 from core.vna import SweepResult
@@ -216,6 +221,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     checks.sort(key=lambda check: check[0])
 
+    probe_celsius = {}  # file name: °C, for checks that read the probe
+    for _, name, _, metadata in checks:
+        if "probe_ohm" in metadata:
+            try:
+                probe_celsius[name] = pt100_celsius(float(metadata["probe_ohm"]))
+            except ValueError as err:
+                raise SystemExit(f"{name}'s probe_ohm can't be used: {err}") from None
+
     counts: dict[str, int] = {}
     for _, _, _, metadata in checks:
         fingerprint = metadata["cal_fingerprint"]
@@ -254,18 +267,27 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"check{'s' if len(checks) > 1 else ''}, {span}; mean |S21| in dB, 0 is right"
     )
     columns = [label for label, _, _ in BANDS]
+    probe_header = "  probe °C" if probe_celsius else ""
     print(
         "time      minutes  IF bandwidth  result  "
         + "  ".join(f"{column:>11}" for column in columns)
+        + probe_header
     )
     all_minutes, all_means = [], []
-    for time, _, sweep, metadata in checks:
+    for time, name, sweep, metadata in checks:
         minutes = (time - first_time).total_seconds() / 60
         bandwidth = f"{metadata.get('if_bandwidth_hz', '?')} Hz"
         result = metadata.get("result", "-")
         means = band_means_db(sweep)
         shown = "  ".join(f"{mean:>+11.3f}" for mean in means)
-        print(f"{time:%H:%M:%S}  {minutes:7.1f}  {bandwidth:>12}  {result:<6}  {shown}")
+        probe = ""
+        if probe_celsius:
+            celsius = probe_celsius.get(name)
+            probe = f"  {celsius:>8.2f}" if celsius is not None else f"  {'-':>8}"
+        print(
+            f"{time:%H:%M:%S}  {minutes:7.1f}  {bandwidth:>12}  {result:<6}  "
+            f"{shown}{probe}"
+        )
         all_minutes.append(minutes)
         all_means.append(means)
 

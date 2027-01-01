@@ -11,6 +11,7 @@ is stubbed out to answer COM3 (the fixture below). The tests under "the port"
 put the real search back.
 """
 
+import functools
 from pathlib import Path
 
 import numpy as np
@@ -21,10 +22,13 @@ from serial_fakes import (
     factory_for,
     replies_from_capture,
 )
+from test_owon_xdm1041 import IDN, FakeResource
 
 from analytics.limits import attenuator_limits, load_limits
 from core import serial_shell
+from core.multimeter import steady_resistance_ohm
 from core.nanovna import NanoVNA
+from core.owon_xdm1041 import OwonXDM1041
 from core.provenance import config_fingerprint
 from core.sweep_file import load_sweep
 from scripts.bench_nanovna import REPO_ROOT, main
@@ -84,13 +88,15 @@ def nanovna_replies(calibration, slot, scan_reply=None, **changes):
     return replies
 
 
-def run(argv, replies, repo_root):
-    """Run main() against a fake port; return the fake to inspect what was sent."""
+def run(argv, replies, repo_root, **options):
+    """Run main() against a fake port; return the fake to inspect what was sent.
+    `options` go to main() too, e.g. open_meter."""
     fake = FakeSerial(replies)
     main(
         argv,
         open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
         repo_root=repo_root,
+        **options,
     )
     return fake
 
@@ -466,6 +472,210 @@ def test_a_battery_reply_it_cant_read_stops_before_the_sweep(tmp_path):
     assert SCAN not in fake.written  # never measured
     assert fake.written[-1] == RESUME  # but the analyzer is left running
     assert not list(tmp_path.rglob("*.csv"))
+
+
+# ---------- the PT100 probe on the OWON ----------
+# The meter is the real driver on a fake port (tests/test_owon_xdm1041.py):
+# "*IDN?" is our meter's captured reply, FUNC? answers as captured ('"RES"'
+# plus "\r"), and the resistances are SIMULATED in the meter's own format.
+
+
+@pytest.fixture
+def probe_waits(monkeypatch):
+    """The real steady_resistance_ohm without its half-second waits; returns
+    the waits it asked for."""
+    waits = []
+    monkeypatch.setattr(
+        "scripts.bench_nanovna.steady_resistance_ohm",
+        functools.partial(steady_resistance_ohm, sleep=waits.append),
+    )
+    return waits
+
+
+def probe_meter(readings, function='"RES"\r'):
+    """Return (open_meter, the meter's fake port, the names opened) for a meter
+    that answers `readings`, each after a FUNC? that answers `function`."""
+    fake = FakeResource(
+        {
+            "*IDN?": [IDN, IDN],
+            "FUNC?": [function] * len(readings),
+            "MEAS?": [f"{reading:.6E}\r" for reading in readings],
+        }
+    )
+    opened = []
+
+    def open_meter(name):
+        opened.append(name)
+        return OwonXDM1041(name, open_resource=lambda n, **settings: fake)
+
+    return open_meter, fake, opened
+
+
+def run_probe_refused(argv, replies, tmp_path, open_meter):
+    """Run main() with a probe, expecting it to stop; return (message, fake)."""
+    fake = FakeSerial(replies)
+    with pytest.raises(SystemExit) as stop:
+        main(
+            argv,
+            open_vna=lambda port: NanoVNA(port, serial_factory=factory_for(fake)),
+            repo_root=tmp_path,
+            open_meter=open_meter,
+        )
+    return str(stop.value), fake
+
+
+def test_the_probe_is_read_before_the_sweep_and_recorded(tmp_path, capsys, probe_waits):
+    open_meter, meter, opened = probe_meter([109.52, 109.53, 109.51])
+    fake = run(
+        ["warm", "2", "thru", "--probe", "COM4"],
+        nanovna_replies(SLOT2, 2),
+        tmp_path,
+        open_meter=open_meter,
+    )
+    assert opened == ["ASRL4::INSTR"]  # what PyVISA calls our meter's COM4
+    assert meter.sent == ["*IDN?", "*IDN?"] + ["FUNC?", "MEAS?"] * 3
+    assert probe_waits == [0.5, 0.5]
+    assert meter.closed
+    assert SCAN in fake.written
+    out = capsys.readouterr().out
+    assert "Probe: 109.520 ohms, 24.45 °C with the leads' resistance included" in out
+    assert out.index("Probe: ") < out.index("PASS: ")
+    (sweep_file,) = tmp_path.glob("data/20*/warm_*.csv")
+    metadata = load_sweep(sweep_file)[1]
+    assert metadata["probe_ohm"] == "109.520"
+    assert metadata["probe_readings_ohm"] == "109.52 109.53 109.51"
+    assert metadata["probe_resource"] == "ASRL4::INSTR"
+    assert metadata["probe_meter"] == "OWON,XDM1041,26362371,V4.5.0,3"
+
+
+@pytest.mark.parametrize(
+    "given, opened_as",
+    [
+        ("COM4", "ASRL4::INSTR"),
+        ("com12", "ASRL12::INSTR"),
+        ("ASRL7::INSTR", "ASRL7::INSTR"),
+    ],
+)
+def test_the_probe_port_can_be_given_either_way(
+    tmp_path, probe_waits, given, opened_as
+):
+    open_meter, _, opened = probe_meter([107.79, 107.80, 107.80])
+    run(
+        ["warm", "2", "thru", "--probe", given],
+        nanovna_replies(SLOT2, 2),
+        tmp_path,
+        open_meter=open_meter,
+    )
+    assert opened == [opened_as]
+    (sweep_file,) = tmp_path.glob("data/20*/warm_*.csv")
+    assert load_sweep(sweep_file)[1]["probe_ohm"] == "107.797"
+
+
+def test_probe_readings_that_disagree_stop_the_run_before_the_sweep(
+    tmp_path, probe_waits
+):
+    # A clip that slipped: the third reading jumps.
+    open_meter, meter, _ = probe_meter([109.51, 109.52, 110.30])
+    message, fake = run_probe_refused(
+        ["warm", "2", "thru", "--probe", "COM4"],
+        nanovna_replies(SLOT2, 2),
+        tmp_path,
+        open_meter,
+    )
+    assert message == (
+        "Not measuring, because of the probe: The resistance readings disagree: "
+        "109.510, 109.520, 110.300 ohms (spread 0.790, allowed 0.05). Check the "
+        "connections and try again."
+    )
+    assert SCAN not in fake.written
+    assert fake.written[-1] == RESUME
+    assert meter.closed
+    assert not list(tmp_path.rglob("*.csv"))
+
+
+def test_a_meter_on_another_function_stops_the_run_before_the_sweep(
+    tmp_path, probe_waits
+):
+    open_meter, meter, _ = probe_meter([109.52] * 3, function='"VOLT"\r')
+    message, fake = run_probe_refused(
+        ["warm", "2", "thru", "--probe", "COM4"],
+        nanovna_replies(SLOT2, 2),
+        tmp_path,
+        open_meter,
+    )
+    assert message.startswith(
+        "Not measuring, because of the probe: The meter is set to 'VOLT'"
+    )
+    assert "MEAS?" not in meter.sent
+    assert SCAN not in fake.written
+    assert meter.closed
+
+
+def test_a_reading_that_isnt_a_pt100_stops_the_run_before_the_sweep(
+    tmp_path, probe_waits
+):
+    # The meter clipped to the LOAD standard instead of the probe.
+    open_meter, _, _ = probe_meter([50.01, 50.01, 50.02])
+    message, fake = run_probe_refused(
+        ["warm", "2", "thru", "--probe", "COM4"],
+        nanovna_replies(SLOT2, 2),
+        tmp_path,
+        open_meter,
+    )
+    assert message == (
+        "Not measuring, because of the probe: 50.013 ohms isn't a PT100 reading "
+        "from 0 to 850 °C (100 to 390.48 ohms)"
+    )
+    assert SCAN not in fake.written
+
+
+def test_a_meter_that_doesnt_answer_stops_the_run_before_the_analyzer_opens(tmp_path):
+    silent = FakeResource({})  # no reply to *IDN?
+
+    def open_meter(name):
+        return OwonXDM1041(name, open_resource=lambda n, **settings: silent)
+
+    def never(port):
+        raise AssertionError("the NanoVNA was opened")
+
+    with pytest.raises(ConnectionError, match="No meter answered on ASRL4::INSTR"):
+        main(
+            ["warm", "2", "thru", "--probe", "COM4"],
+            open_vna=never,
+            repo_root=tmp_path,
+            open_meter=open_meter,
+        )
+    assert silent.closed
+
+
+def test_a_probe_port_that_isnt_one_is_refused_before_anything_opens(tmp_path, capsys):
+    def never(port):
+        raise AssertionError("a port was opened")
+
+    with pytest.raises(SystemExit):
+        main(
+            ["warm", "2", "thru", "--probe", "4"],
+            open_vna=never,
+            repo_root=tmp_path,
+            open_meter=never,
+        )
+    assert (
+        "'4' isn't a port: give it as COM4 or ASRL4::INSTR" in capsys.readouterr().err
+    )
+
+
+def test_without_a_probe_no_meter_is_opened_or_recorded(tmp_path):
+    def never(name):
+        raise AssertionError("the meter was opened")
+
+    run(
+        ["thru_check", "2", "thru"],
+        nanovna_replies(SLOT2, 2),
+        tmp_path,
+        open_meter=never,
+    )
+    (sweep_file,) = tmp_path.glob("data/20*/thru_check_*.csv")
+    assert not [key for key in load_sweep(sweep_file)[1] if key.startswith("probe")]
 
 
 # ---------- the slot must hold the calibration config/calibrations.toml expects ----------

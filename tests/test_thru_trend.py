@@ -69,6 +69,37 @@ def test_checks_on_different_days_show_both_dates(tmp_path, capsys):
     assert lines[3].startswith("04:47:48   1297.3")
 
 
+def probe_copies(tmp_path, probe_ohm_by_name):
+    """Copy Dec 28's first two warm-up checks into tmp_path, adding a
+    SIMULATED probe_ohm to the headers named in probe_ohm_by_name."""
+    for name in ("warmup_00_044748.csv", "warmup_01_045256.csv"):
+        sweep, metadata = load_sweep(WARMUP / name)
+        if name in probe_ohm_by_name:
+            metadata["probe_ohm"] = probe_ohm_by_name[name]
+        save_sweep(tmp_path / name, sweep, metadata)
+
+
+def test_checks_that_read_the_probe_show_it_in_degrees(tmp_path, capsys):
+    probe_copies(tmp_path, {"warmup_01_045256.csv": "109.520"})
+    main([str(tmp_path), "*.csv"])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1:] == [
+        COLUMNS + "  probe °C",
+        "04:47:48      0.0        100 Hz  PASS         +0.012       +0.016       -0.025       -0.177         -",
+        "04:52:56      5.1        100 Hz  PASS         +0.009       +0.015       +0.004       -0.047     24.45",
+    ]
+
+
+def test_a_probe_reading_that_isnt_a_pt100_is_refused(tmp_path):
+    probe_copies(tmp_path, {"warmup_00_044748.csv": "50.0"})
+    with pytest.raises(SystemExit) as stop:
+        main([str(tmp_path), "*.csv"])
+    assert str(stop.value) == (
+        "warmup_00_044748.csv's probe_ohm can't be used: 50.000 ohms isn't a PT100 "
+        "reading from 0 to 850 °C (100 to 390.48 ohms)"
+    )
+
+
 @pytest.mark.parametrize(
     "folder, pattern, message",
     [
