@@ -1,0 +1,11 @@
+# Limits the µSMU driver enforces in scripts/bench_usmu.py (Jan 1). On Dec 31
+# the hardware limit clamped a short at 1.371 mA when set to 1 mA, so every
+# reading is also checked against max_current_ma, and the output goes to 0 V
+# and off when one is over it.
+
+# No current limit above this is set, and a reading above it stops the run.
+max_current_ma = 5.0
+# Voltages outside this range are refused before anything is sent. The minimum
+# of 0 refuses negative voltage: a diode's reverse limit is about 2 V.
+min_volts = 0.0
+max_volts = 2.5
