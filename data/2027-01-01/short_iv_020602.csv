@@ -1,0 +1,14 @@
+# label: short_iv
+# time: 2027-01-01T02:06:02-08:00
+# code_version: 764450a with uncommitted changes
+# port: COM9
+# current_limit_ma: 1
+# max_current_ma: 5
+# min_volts: 0
+# max_volts: 2.5
+# identity: uSMU version 1.0 ID:1857522565
+# result: complete
+# set_volts,volts,amps
+0.000000000000000000e+00,3.000000000000000062e-03,-1.293347999999999937e-03
+5.000000000000000000e-01,4.000000000000000083e-03,1.370549999999999893e-03
+1.000000000000000000e+00,4.000000000000000083e-03,1.370787999999999954e-03

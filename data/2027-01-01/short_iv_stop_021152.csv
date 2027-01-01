@@ -1,0 +1,11 @@
+# label: short_iv_stop
+# time: 2027-01-01T02:11:52-08:00
+# code_version: 764450a with uncommitted changes
+# port: COM9
+# current_limit_ma: 1
+# max_current_ma: 1.2
+# min_volts: 0
+# max_volts: 2.5
+# identity: uSMU version 1.0 ID:1857522565
+# result: stopped: -1.293 mA at 0 V is over the 1.2 mA cap; the output is now at 0 V and off
+# set_volts,volts,amps
