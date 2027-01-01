@@ -26,6 +26,8 @@ except where marked:
   with the leads open, one reading was 1.289579E-02 before 1E+9.
 """
 
+import re
+
 import pyvisa
 from pyvisa.constants import StatusCode
 
@@ -35,6 +37,21 @@ BAUD_RATE = 115200
 EXPECTED_ID = "OWON,XDM1041,"  # how every *IDN? reply from this model starts
 OVERLOAD = 1e9  # MEAS? reports overload as 1E+9; real readings stay far below it
 RESISTANCE_FUNCTION = "RES"  # what FUNC? answers on resistance (checked Dec 6)
+
+
+def visa_resource(port: str) -> str:
+    """The PyVISA name for a serial port: "COM4" becomes "ASRL4::INSTR" (what
+    PyVISA calls our OWON's COM4); a name with "::" is kept as given.
+
+    Raises:
+        ValueError: for anything else.
+    """
+    match = re.fullmatch(r"COM(\d+)", port, flags=re.IGNORECASE)
+    if match:
+        return f"ASRL{match[1]}::INSTR"
+    if "::" in port:
+        return port
+    raise ValueError(f"{port!r} isn't a port: give it as COM4 or ASRL4::INSTR")
 
 
 def open_with_pyvisa(resource_name: str, **settings):

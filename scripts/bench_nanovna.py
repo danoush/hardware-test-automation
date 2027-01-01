@@ -34,7 +34,6 @@ tests/test_bench_nanovna.py can run it against replies captured from ours.
 
 import argparse
 import dataclasses
-import re
 from collections.abc import Callable, Sequence
 from contextlib import closing, nullcontext
 from datetime import datetime
@@ -59,7 +58,7 @@ from core.nanovna import (
     missing_cal_flags,
     sweep_timeout_s,
 )
-from core.owon_xdm1041 import OwonXDM1041
+from core.owon_xdm1041 import OwonXDM1041, visa_resource
 from core.provenance import code_version, config_fingerprint
 from core.serial_shell import find_port, shell_ports
 from core.sweep_file import save_sweep
@@ -70,16 +69,11 @@ START_HZ, STOP_HZ, POINTS = 50e3, 900e6, 101
 
 
 def probe_resource(text: str) -> str:
-    """The PyVISA name for the meter's port: "COM4" becomes "ASRL4::INSTR"
-    (what PyVISA calls our OWON's COM4); a name with "::" is kept as given."""
-    match = re.fullmatch(r"COM(\d+)", text, flags=re.IGNORECASE)
-    if match:
-        return f"ASRL{match[1]}::INSTR"
-    if "::" in text:
-        return text
-    raise argparse.ArgumentTypeError(
-        f"{text!r} isn't a port: give it as COM4 or ASRL4::INSTR"
-    )
+    """The meter's port for argparse: COM4 or ASRL4::INSTR (visa_resource)."""
+    try:
+        return visa_resource(text)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(str(err)) from None
 
 
 def limits_metadata(limits: AttenuatorLimits | FilterLimits) -> dict[str, str]:

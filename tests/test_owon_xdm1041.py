@@ -9,7 +9,7 @@ import pytest
 from pyvisa.constants import StatusCode
 from pyvisa.errors import VisaIOError
 
-from core.owon_xdm1041 import RESISTANCE_FUNCTION, OwonXDM1041
+from core.owon_xdm1041 import RESISTANCE_FUNCTION, OwonXDM1041, visa_resource
 
 IDN = "OWON,XDM1041,26362371,V4.5.0,3\r"  # captured
 
@@ -198,3 +198,21 @@ def test_read_resistance_returns_ohms(reply, expected):
         {"FUNC?": [f'"{RESISTANCE_FUNCTION}"\r'], "MEAS?": [reply]}
     )
     assert meter.read_resistance_ohm() == expected
+
+
+@pytest.mark.parametrize(
+    "port, resource",
+    [
+        ("COM4", "ASRL4::INSTR"),
+        ("com12", "ASRL12::INSTR"),
+        ("ASRL7::INSTR", "ASRL7::INSTR"),
+    ],
+)
+def test_a_port_becomes_its_pyvisa_name(port, resource):
+    assert visa_resource(port) == resource
+
+
+@pytest.mark.parametrize("port", ["4", "COM", "COM4a", ""])
+def test_a_port_that_isnt_one_is_refused(port):
+    with pytest.raises(ValueError, match="isn't a port"):
+        visa_resource(port)
